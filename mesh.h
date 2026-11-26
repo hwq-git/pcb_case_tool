@@ -3,6 +3,11 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <fstream>
+
+// 跨平台文件打开：Windows 下把 UTF-8 路径转为宽字符，兼容含中文的路径
+std::ifstream openMeshFile(const std::string& path, std::ios_base::openmode mode);
+std::ofstream saveMeshFile(const std::string& path, std::ios_base::openmode mode);
 
 // 索引网格：顶点/法线数组 + 三角形索引
 struct Mesh {
@@ -28,6 +33,10 @@ struct Mesh {
     // 变换整个网格
     void translate(const Vec3& t);
 };
+
+// 顶点聚类简化：把空间划成体素，同体素顶点合并，去除退化面。
+// maxTris 为目标三角形上限；不超过上限时原样返回。
+Mesh simplifyMesh(const Mesh& src, size_t maxTris);
 
 bool loadSTL(const std::string& path, Mesh& out, std::string* err);
 bool loadOBJ(const std::string& path, Mesh& out, std::string* err);

@@ -137,6 +137,7 @@ static DrawObj gCaseObj, gBoardObj, gKeepoutObj, gUserObj, gGridObj;
 static bool gShowBoard=true, gShowKeepout=false, gWireframe=false, gShowGrid=true;
 static bool gUserLoaded=false;
 static std::string gConfigPath="config.ini";
+static std::string gPendingModel;  // 命令行传入的待加载模型
 static std::string gStatus="就绪";
 
 // 轨道相机
@@ -215,6 +216,14 @@ static void openModelFile(const std::string& path) {
     else if (ext=="obj") ok=loadOBJ(path,m,&err);
     else { gStatus="不支持的格式: "+ext; std::printf("[ERR] %s\n",gStatus.c_str()); return; }
     if (!ok) { gStatus="加载失败: "+err; std::printf("[ERR] %s\n",gStatus.c_str()); return; }
+    size_t origTris=m.triCount();
+    // 这台机器走软件渲染，超大网格会卡死；自动简化到可交互的数量
+    const size_t MAX_TRIS=40000;
+    if (origTris>MAX_TRIS) {
+        std::printf("[提示] 模型 %zu 三角形过大，正在简化至约 %zu...\n",origTris,MAX_TRIS);
+        m=simplifyMesh(m,MAX_TRIS);
+        std::printf("[提示] 简化完成: %zu 三角形\n",m.triCount());
+    }
     // 自动居中到原点上方
     Vec3 lo,hi; meshBounds(m,lo,hi);
     Vec3 c((lo.x+hi.x)*0.5f,(lo.y+hi.y)*0.5f,(lo.z+hi.z)*0.5f);
@@ -222,7 +231,7 @@ static void openModelFile(const std::string& path) {
     gUserMesh=m;
     uploadMesh(gUserObj,gUserMesh,Vec3(0.35f,0.72f,0.92f));
     gUserLoaded=true;
-    gStatus="已加载 "+path+" ("+std::to_string(m.triCount())+" 三角形)";
+    gStatus="已加载 "+path+" ("+std::to_string(origTris)+" → "+std::to_string(m.triCount())+" 三角形)";
     std::printf("[OK] %s\n",gStatus.c_str());
     resetCamera();
 }
@@ -326,10 +335,12 @@ int main(int argc, char** argv) {
         size_t dot=a.find_last_of('.');
         std::string ext=(dot==std::string::npos)?"":a.substr(dot+1);
         if (ext=="ini") gConfigPath=a;
+        else if (ext=="stl" || ext=="obj") gPendingModel=a;  // 启动后加载模型
     }
     rebuildCase();
-    resetCamera();
     buildGrid(gGridObj);
+    if (!gPendingModel.empty()) openModelFile(gPendingModel);
+    else resetCamera();
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);

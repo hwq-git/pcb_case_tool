@@ -30,7 +30,7 @@ static bool parseFloatList(const std::string& s, std::vector<float>& out, int ex
 }
 
 bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
-    std::ifstream f(path);
+    std::ifstream f = openMeshFile(path, std::ios::in);
     if (!f) { if(err) *err="无法打开配置: "+path; return false; }
     cfg = CaseConfig();  // 重置为默认
     std::string line;

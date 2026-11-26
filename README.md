@@ -19,6 +19,9 @@
 ./run.sh config_sphere.ini
 ./run.sh config_laptop_c.ini
 ./run.sh my_config.ini
+
+# 直接打开 3D 模型（路径含中文/空格时用引号）
+./run.sh "D:/模型/悟空.obj"
 ```
 
 ## 操作

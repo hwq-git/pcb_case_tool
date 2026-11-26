@@ -6,6 +6,42 @@
 #include <algorithm>
 #include <limits>
 #include <cmath>
+#include <unordered_map>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+// GLFW 拖放回调返回 UTF-8 路径；Windows 的窄字符 fopen/ifstream 按 ANSI(GBK) 解释，
+// 含中文的路径会打不开。统一走宽字符路径，失败时回退窄路径（兼容 GBK 来源）。
+std::ifstream openMeshFile(const std::string& path, std::ios_base::openmode mode) {
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), (int)path.size(), NULL, 0);
+    if (n > 0) {
+        std::wstring w((size_t)n, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), (int)path.size(), &w[0], n);
+        std::ifstream f(w.c_str(), mode);
+        if (f) return f;
+    }
+#endif
+    return std::ifstream(path, mode);
+}
+
+std::ofstream saveMeshFile(const std::string& path, std::ios_base::openmode mode) {
+#ifdef _WIN32
+    int n = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), (int)path.size(), NULL, 0);
+    if (n > 0) {
+        std::wstring w((size_t)n, L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, path.c_str(), (int)path.size(), &w[0], n);
+        std::ofstream f(w.c_str(), mode);
+        if (f) return f;
+    }
+#endif
+    return std::ofstream(path, mode);
+}
 
 // ---------- 基本几何体 ----------
 void Mesh::computeNormals() {
@@ -193,6 +229,73 @@ void mergeMesh(Mesh& dst, const Mesh& src) {
     for (size_t i=0;i<src.idx.size();++i) dst.idx.push_back(base+src.idx[i]);
 }
 
+// 顶点聚类简化：把包围盒划成体素网格，同一体素内的顶点合并为一个（取平均位置）。
+// 相比随机抽三角形，能保住整体轮廓，不会出现稀疏的"筛子"效果。
+// 返回的网格重新计算平滑法线；不超过 maxTris 时原样返回。
+Mesh simplifyMesh(const Mesh& src, size_t maxTris) {
+    if (src.triCount() <= maxTris) return src;
+    Vec3 lo,hi; meshBounds(src,lo,hi);
+    Vec3 ext=hi-lo;
+    float maxDim=std::max(ext.x,std::max(ext.y,ext.z));
+    if (maxDim<1e-6f) return src;
+
+    // 表面体素数约为 grid^2 量级，三角形约为其两倍
+    int grid=(int)std::sqrt((double)maxTris/2.0);
+    grid=std::max(8,std::min(256,grid));
+    float cell=maxDim/(float)grid;
+    float inv=1.0f/cell;
+
+    // 体素键 -> 新顶点索引；同时累加位置求平均
+    std::unordered_map<uint64_t,uint32_t> voxel;
+    std::vector<Vec3> sumPos;
+    std::vector<int> cnt;
+    std::vector<uint32_t> remap(src.pos.size());
+    auto key=[&](int ix,int iy,int iz)->uint64_t {
+        return ((uint64_t)(uint32_t)ix<<40) ^ ((uint64_t)(uint32_t)iy<<20) ^ (uint64_t)(uint32_t)iz;
+    };
+    for (size_t i=0;i<src.pos.size();++i) {
+        const Vec3& p=src.pos[i];
+        int ix=(int)std::floor((p.x-lo.x)*inv);
+        int iy=(int)std::floor((p.y-lo.y)*inv);
+        int iz=(int)std::floor((p.z-lo.z)*inv);
+        uint64_t k=key(ix,iy,iz);
+        auto it=voxel.find(k);
+        uint32_t id;
+        if (it==voxel.end()) {
+            id=(uint32_t)sumPos.size();
+            voxel[k]=id;
+            sumPos.push_back(Vec3(0,0,0));
+            cnt.push_back(0);
+        } else id=it->second;
+        remap[i]=id;
+        sumPos[id]+=p;
+        ++cnt[id];
+    }
+    // 先算聚类后的代表顶点
+    std::vector<Vec3> cpos(sumPos.size());
+    for (size_t i=0;i<sumPos.size();++i)
+        cpos[i]=sumPos[i]*(1.0f/(float)std::max(1,cnt[i]));
+
+    // 逐面法线：每个三角形用 3 个独立顶点，避免聚类后平滑法线
+    // 与面朝向不一致造成暗斑（背面剔除只看绕序，但光照看法线）
+    Mesh out;
+    out.name=src.name+"(简化)";
+    out.pos.reserve(src.idx.size());
+    out.nor.reserve(src.idx.size());
+    out.idx.reserve(src.idx.size());
+    for (size_t i=0;i<src.idx.size();i+=3) {
+        uint32_t a=remap[src.idx[i]], b=remap[src.idx[i+1]], c=remap[src.idx[i+2]];
+        if (a==b || b==c || a==c) continue;  // 退化面丢弃
+        Vec3 pa=cpos[a], pb=cpos[b], pc=cpos[c];
+        Vec3 n=normalize(cross(pb-pa,pc-pa));
+        uint32_t base=(uint32_t)out.pos.size();
+        out.pos.push_back(pa); out.pos.push_back(pb); out.pos.push_back(pc);
+        out.nor.push_back(n);  out.nor.push_back(n);  out.nor.push_back(n);
+        out.idx.push_back(base); out.idx.push_back(base+1); out.idx.push_back(base+2);
+    }
+    return out;
+}
+
 // ---------- STL ----------
 // 通过文件大小判定二进制 STL: 84 + 50*N
 static bool isBinarySTL(std::ifstream& f, size_t fileSize, uint32_t& triCount) {
@@ -207,7 +310,7 @@ static bool isBinarySTL(std::ifstream& f, size_t fileSize, uint32_t& triCount) {
 
 bool loadSTL(const std::string& path, Mesh& out, std::string* err) {
     out.clear();
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f = openMeshFile(path, std::ios::binary);
     if (!f) { if(err) *err="无法打开文件: "+path; return false; }
     f.seekg(0,std::ios::end); size_t sz=(size_t)f.tellg(); f.seekg(0,std::ios::beg);
 
@@ -256,7 +359,7 @@ bool loadSTL(const std::string& path, Mesh& out, std::string* err) {
 }
 
 bool saveSTL(const std::string& path, const Mesh& m, std::string* err) {
-    std::ofstream f(path, std::ios::binary);
+    std::ofstream f = saveMeshFile(path, std::ios::binary);
     if (!f) { if(err) *err="无法写入: "+path; return false; }
     char header[80]; std::memset(header,0,80);
     std::strcpy(header,"PCB Case Tool - generated");
@@ -277,7 +380,7 @@ bool saveSTL(const std::string& path, const Mesh& m, std::string* err) {
 // ---------- OBJ ----------
 bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
     out.clear();
-    std::ifstream f(path);
+    std::ifstream f = openMeshFile(path, std::ios::in);
     if (!f) { if(err) *err="无法打开文件: "+path; return false; }
     std::vector<Vec3> vp, vn;
     int faceLines = 0;
