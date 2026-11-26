@@ -5,6 +5,7 @@
 #include <sstream>
 #include <algorithm>
 #include <limits>
+#include <cmath>
 
 // ---------- 基本几何体 ----------
 void Mesh::computeNormals() {
@@ -105,6 +106,67 @@ void Mesh::addTube(float cx, float cz, float rOut, float rIn, float y0, float y1
         // 底环
         idx.push_back(o); idx.push_back(j+2); idx.push_back(j);
         idx.push_back(o); idx.push_back(o+2); idx.push_back(j+2);
+    }
+}
+
+void Mesh::addEllipsoid(float cx, float cy, float cz, float rx, float ry, float rz, int segU, int segV) {
+    if (segU < 6) segU = 6;
+    if (segV < 4) segV = 4;
+    rx = std::fabs(rx); ry = std::fabs(ry); rz = std::fabs(rz);
+    if (rx < 0.01f) rx = 0.01f;
+    if (ry < 0.01f) ry = 0.01f;
+    if (rz < 0.01f) rz = 0.01f;
+    const float PI = 3.14159265f;
+    uint32_t base = (uint32_t)pos.size();
+    // theta: 0(北极) -> PI(南极)；phi: 0 -> 2PI
+    // 椭球法线 ∝ (dx/rx², dy/ry², dz/rz²)
+    for (int v = 0; v <= segV; ++v) {
+        float theta = PI * v / segV;
+        float st = std::sin(theta), ct = std::cos(theta);
+        for (int u = 0; u <= segU; ++u) {
+            float phi = 2.0f * PI * u / segU;
+            float sp = std::sin(phi), cp = std::cos(phi);
+            pos.push_back(Vec3(cx + rx*st*cp, cy + ry*ct, cz + rz*st*sp));
+            nor.push_back(normalize(Vec3(st*cp/rx, ct/ry, st*sp/rz)));
+        }
+    }
+    // 赤道上 (a,b,c) 的几何法线朝径向外
+    // 极点处整圈顶点重合，跳过退化的那一半三角形（避免零面积面被剔除）
+    for (int v = 0; v < segV; ++v) {
+        for (int u = 0; u < segU; ++u) {
+            uint32_t a = base + (uint32_t)v*(segU+1) + u;
+            uint32_t b = a + 1;
+            uint32_t c = a + (segU+1);
+            uint32_t d = c + 1;
+            if (v > 0)        { idx.push_back(a); idx.push_back(b); idx.push_back(c); }
+            if (v < segV - 1) { idx.push_back(b); idx.push_back(d); idx.push_back(c); }
+        }
+    }
+}
+
+void Mesh::addFrustum(const Vec3& lo, const Vec3& hi, float topScale) {
+    // 顶点布局与 addBox 一致：0-3 下底，4-7 上底（上底绕中心收缩）
+    static const int fc[6][4] = {
+        {3,2,1,0},{4,5,6,7},{0,4,7,3},{1,2,6,5},{3,7,6,2},{0,1,5,4}
+    };
+    float s = std::max(0.01f, std::min(1.0f, topScale));
+    float cx = (lo.x + hi.x) * 0.5f, cz = (lo.z + hi.z) * 0.5f;
+    Vec3 p[8] = {
+        Vec3(lo.x, lo.y, lo.z), Vec3(hi.x, lo.y, lo.z),
+        Vec3(hi.x, lo.y, hi.z), Vec3(lo.x, lo.y, hi.z),
+        Vec3(cx+(lo.x-cx)*s, hi.y, cz+(lo.z-cz)*s),
+        Vec3(cx+(hi.x-cx)*s, hi.y, cz+(lo.z-cz)*s),
+        Vec3(cx+(hi.x-cx)*s, hi.y, cz+(hi.z-cz)*s),
+        Vec3(cx+(lo.x-cx)*s, hi.y, cz+(hi.z-cz)*s)
+    };
+    uint32_t base = (uint32_t)pos.size();
+    for (int f = 0; f < 6; ++f) {
+        Vec3 va = p[fc[f][0]], vb = p[fc[f][1]], vc = p[fc[f][2]];
+        Vec3 n = cross(vb - va, vc - va);
+        n = (length(n) > 1e-8f) ? normalize(n) : Vec3(0,1,0);
+        for (int k = 0; k < 4; ++k) { pos.push_back(p[fc[f][k]]); nor.push_back(n); }
+        idx.push_back(base+f*4+0); idx.push_back(base+f*4+1); idx.push_back(base+f*4+2);
+        idx.push_back(base+f*4+0); idx.push_back(base+f*4+2); idx.push_back(base+f*4+3);
     }
 }
 

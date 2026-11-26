@@ -59,6 +59,28 @@ bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
         else if (key=="posts_enabled"){ parseFloatList(val,nums,1); cfg.postsEnabled=nums[0]>0.5f; }
         else if (key=="post_outer_r") { parseFloatList(val,nums,1); cfg.postR=nums[0]; }
         else if (key=="post_hole_r")  { parseFloatList(val,nums,1); cfg.postHoleR=nums[0]; }
+        // ---- 形状预设参数 ----
+        else if (key=="shape")         { cfg.shape=val; for(char& c:cfg.shape) c=(char)std::tolower((unsigned char)c); }
+        else if (key=="radius")        { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.radius=nums[0]; }
+        else if (key=="radius_x")      { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.radiusX=nums[0]; }
+        else if (key=="radius_y")      { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.radiusY=nums[0]; }
+        else if (key=="radius_z")      { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.radiusZ=nums[0]; }
+        else if (key=="segments")      { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.segments=(int)nums[0]; }
+        else if (key=="base_width")    { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.baseW=nums[0]; }
+        else if (key=="base_depth")    { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.baseD=nums[0]; }
+        else if (key=="top_scale")     { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.topScale=nums[0]; }
+        else if (key=="keycap_height") { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.keyH=nums[0]; }
+        else if (key=="plate_width")   { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.plateW=nums[0]; }
+        else if (key=="plate_depth")   { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.plateD=nums[0]; }
+        else if (key=="plate_thick")   { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.plateT=nums[0]; }
+        else if (key=="slot") {
+            if (!parseFloatList(val,nums,4)) {
+                if(err) *err="配置第"+std::to_string(lineNo)+"行 slot 格式错误";
+                return false;
+            }
+            Slot s; s.x=nums[0]; s.z=nums[1]; s.w=nums[2]; s.d=nums[3];
+            if (s.w>0 && s.d>0) cfg.slots.push_back(s);
+        }
         else if (key=="hole") {
             if (!parseFloatList(val,nums,3) || nums[2]<=0) {
                 if(err) *err="配置第"+std::to_string(lineNo)+"行 hole 格式错误";
@@ -81,6 +103,9 @@ bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
     cfg.boardT=std::max(0.2f,cfg.boardT); cfg.clearance=std::max(0.0f,cfg.clearance);
     cfg.wall=std::max(0.5f,cfg.wall); cfg.floor=std::max(0.0f,cfg.floor);
     cfg.lid=std::max(0.5f,cfg.lid); cfg.componentH=std::max(0.0f,cfg.componentH);
+    cfg.segments=std::max(6,std::min(96,cfg.segments));
+    cfg.plateW=std::max(1.0f,cfg.plateW); cfg.plateD=std::max(1.0f,cfg.plateD);
+    cfg.plateT=std::max(0.2f,cfg.plateT);
     return true;
 }
 
@@ -133,8 +158,80 @@ static void addWallSegmented(Mesh& out,
     }
 }
 
+// 水平板开孔：在 XZ 平面按 slot 切成矩形段（笔记本 A/B/C/D 面用）
+static void addPlateSegmented(Mesh& out, const CaseConfig& cfg) {
+    const float hw = cfg.plateW*0.5f, hd = cfg.plateD*0.5f;
+    const float t  = cfg.plateT;
+    const float EPS = 1e-4f;
+    std::vector<float> xs;
+    xs.push_back(-hw); xs.push_back(hw);
+    for (const Slot& s : cfg.slots) {
+        float a = std::max(-hw, s.x - s.w*0.5f);
+        float b = std::min( hw, s.x + s.w*0.5f);
+        if (b > a + EPS) { xs.push_back(a); xs.push_back(b); }
+    }
+    std::sort(xs.begin(), xs.end());
+    xs.erase(std::unique(xs.begin(), xs.end(), [](float a,float b){return std::fabs(a-b)<1e-3f;}), xs.end());
+
+    for (size_t i = 0; i+1 < xs.size(); ++i) {
+        float xa = xs[i], xb = xs[i+1];
+        if (xb - xa < EPS) continue;
+        float xm = (xa + xb) * 0.5f;
+        // 找出覆盖此 x 段的孔，收集其 z 区间
+        std::vector<std::pair<float,float>> spans;
+        for (const Slot& s : cfg.slots) {
+            if (xm > s.x - s.w*0.5f + EPS && xm < s.x + s.w*0.5f - EPS) {
+                float a = std::max(-hd, s.z - s.d*0.5f);
+                float b = std::min( hd, s.z + s.d*0.5f);
+                if (b > a + EPS) spans.push_back(std::make_pair(a,b));
+            }
+        }
+        std::sort(spans.begin(), spans.end());
+        float cursor = -hd;
+        auto emit = [&](float za, float zb) {
+            if (zb - za < EPS) return;
+            out.addBox(Vec3(xa, 0, za), Vec3(xb, t, zb));
+        };
+        for (size_t k = 0; k < spans.size(); ++k) {
+            if (spans[k].first > cursor + EPS) emit(cursor, spans[k].first);
+            cursor = std::max(cursor, spans[k].second);
+        }
+        if (cursor < hd - EPS) emit(cursor, hd);
+    }
+}
+
 void buildCase(const CaseConfig& cfg, Mesh& out) {
     out.clear();
+
+    // ---- 形状分派：非盒模型忽略 PCB 相关参数 ----
+    if (cfg.shape == "sphere") {
+        out.name = "Sphere";
+        float r = std::max(0.5f, cfg.radius);
+        out.addEllipsoid(0, r, 0, r, r, r, cfg.segments, std::max(4, cfg.segments/2));
+        return;
+    }
+    if (cfg.shape == "ellipsoid") {
+        out.name = "Ellipsoid";
+        float rx = std::max(0.5f, cfg.radiusX);
+        float ry = std::max(0.5f, cfg.radiusY);
+        float rz = std::max(0.5f, cfg.radiusZ);
+        out.addEllipsoid(0, ry, 0, rx, ry, rz, cfg.segments, std::max(4, cfg.segments/2));
+        return;
+    }
+    if (cfg.shape == "keycap") {
+        out.name = "Keycap";
+        float bw = std::max(1.0f, cfg.baseW), bd = std::max(1.0f, cfg.baseD);
+        float h  = std::max(0.5f, cfg.keyH);
+        out.addFrustum(Vec3(-bw*0.5f, 0, -bd*0.5f), Vec3(bw*0.5f, h, bd*0.5f), cfg.topScale);
+        return;
+    }
+    if (cfg.shape == "plate") {
+        out.name = "Plate";
+        addPlateSegmented(out, cfg);
+        return;
+    }
+
+    // ---- box: 矩形 PCB 外壳（默认）----
     out.name="Case";
 
     const float hw = cfg.boardW*0.5f + cfg.clearance;   // 内腔半宽
@@ -178,6 +275,7 @@ void buildCase(const CaseConfig& cfg, Mesh& out) {
 
 void buildBoard(const CaseConfig& cfg, Mesh& out) {
     out.clear();
+    if (cfg.shape != "box") return;
     out.name="Board";
     float y0=cfg.floor+0.15f;  // 略高于底板上表面，避免 z-fighting
     float hw=cfg.boardW*0.5f, hd=cfg.boardD*0.5f;
@@ -186,6 +284,7 @@ void buildBoard(const CaseConfig& cfg, Mesh& out) {
 
 void buildComponentBox(const CaseConfig& cfg, Mesh& out) {
     out.clear();
+    if (cfg.shape != "box") return;
     out.name="Keepout";
     float y0=cfg.floor+cfg.boardT+0.15f;
     float hw=cfg.boardW*0.5f, hd=cfg.boardD*0.5f;

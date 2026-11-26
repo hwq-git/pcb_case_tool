@@ -21,6 +21,10 @@ struct Mesh {
     void addCylinder(float cx, float cz, float r, float y0, float y1, int seg);
     // 圆环柱（带中心孔，用于安装柱）
     void addTube(float cx, float cz, float rOut, float rIn, float y0, float y1, int seg);
+    // UV 椭球（rx=ry=rz 即球），中心 (cx,cy,cz)，segU 经度段 / segV 纬度段
+    void addEllipsoid(float cx, float cy, float cz, float rx, float ry, float rz, int segU, int segV);
+    // 台体（键帽）：下底由 lo/hi 的 XZ 决定，上底在 hi.y 高度按 topScale 收缩
+    void addFrustum(const Vec3& lo, const Vec3& hi, float topScale);
     // 变换整个网格
     void translate(const Vec3& t);
 };

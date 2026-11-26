@@ -1,6 +1,7 @@
 # PCB Case Tool
 
-一个轻量级 3D 工具：**查看 STL/OBJ 文件** + **给 PCB 板参数化建模外壳并导出 STL 用于 3D 打印**。
+一个轻量级 3D 工具：**查看 STL/OBJ 文件** + **参数化建模并导出 STL 用于 3D 打印**。
+内置 5 种形状预设：矩形 PCB 外壳、球体、椭球体、键盘按钮、带开孔平板（笔记本 A/B/C/D 面）。
 
 纯 C++（无 C++11 以上特性、无第三方 UI 库），复用自 `blackhole_simulation` 的 Vec3/Mat4 与轨道相机。
 在 i3-2370M + Intel HD 3000 老机器上通过 Mesa llvmpipe 软件渲染流畅运行。
@@ -14,7 +15,9 @@
 # 运行（llvmpipe 软件渲染）
 ./run.sh
 
-# 也可带配置文件启动
+# 也可带配置文件启动（内置多种示例）
+./run.sh config_sphere.ini
+./run.sh config_laptop_c.ini
 ./run.sh my_config.ini
 ```
 
@@ -72,6 +75,20 @@ cutout = 0, -15, 12, 4, 7   # 前面 USB 口
 
 坐标系：板子中心为原点，X 向右、Z 向前、Y 向上。所有尺寸单位 mm，导出的 STL 无需缩放。
 
+## 形状预设
+
+配置文件用 `shape` 字段切换形状（默认 `box`）：
+
+| shape | 含义 | 示例配置 |
+|---|---|---|
+| `box`（默认） | 矩形 PCB 外壳 | `config.ini` |
+| `sphere` | 球体 | `config_sphere.ini` |
+| `ellipsoid` | 椭球体 | `config_ellipsoid.ini` |
+| `keycap` | 键盘按钮（四棱台） | `config_keycap.ini` |
+| `plate` | 带矩形开孔的平板 | `config_laptop_a/b/c/d.ini` |
+
+完整参数说明、笔记本四面示例和常见问题见 **TUTORIAL.md**。
+
 ## 实现要点
 
 - **分段墙算法**：侧壁开孔不用 CSG 布尔运算，而是把墙面按开孔边界切成多个矩形段，
@@ -84,6 +101,7 @@ cutout = 0, -15, 12, 4, 7   # 前面 USB 口
 
 - 开孔目前只支持矩形，且必须完全位于墙面范围内（自动裁剪）。
 - 圆柱/圆环柱是固定形状，暂不支持异形安装柱。
+- `keycap` 为四棱台近似，不支持圆角键帽和碗形顶面；`plate` 开孔仅支持矩形。
 - STL 查看器只做显示，不编辑导入的网格。
 - 使用 Mesa llvmpipe 软件渲染，超大网格（百万三角形级）会慢；日常 PCB 场景（几百到几千三角形）流畅。
 
@@ -92,7 +110,9 @@ cutout = 0, -15, 12, 4, 7   # 前面 USB 口
 ```
 main.cpp          渲染循环、轨道相机、交互、快捷键
 mesh.h/cpp        网格数据结构、STL/OBJ 读写、基本几何体
-case_builder.h/cpp 配置解析、外壳/板子/占位盒生成
+case_builder.h/cpp 配置解析、外壳与多种形状生成
 math3d.h          Vec3 / Mat4（复用自黑洞项目）
-config.ini        默认配置
+config.ini        默认配置（矩形 PCB 外壳）
+config_*.ini      球体/椭球/键帽/笔记本四面示例
+TUTORIAL.md       配置预设与建模教程
 ```

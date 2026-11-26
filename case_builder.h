@@ -16,7 +16,16 @@ struct Cutout {
     float h;      // 开孔高度
 };
 
+// 平板开孔（笔记本外壳面的矩形开口）
+struct Slot {
+    float x, z;   // 相对板中心的局部坐标
+    float w, d;   // 孔宽(X) / 孔深(Z)
+};
+
 struct CaseConfig {
+    // 形状预设: box(默认) / sphere / ellipsoid / keycap / plate
+    std::string shape = "box";
+
     // 板子
     float boardW = 50.0f;
     float boardD = 30.0f;
@@ -34,6 +43,16 @@ struct CaseConfig {
     // 列表
     std::vector<MountHole> holes;
     std::vector<Cutout> cutouts;
+
+    // ---- 形状参数（仅对应 shape 时使用）----
+    float radius = 15.0f;   // sphere
+    float radiusX = 20.0f, radiusY = 12.0f, radiusZ = 20.0f;  // ellipsoid
+    int   segments = 24;    // sphere / ellipsoid
+    float baseW = 18.0f, baseD = 18.0f;   // keycap 下底
+    float topScale = 0.72f;               // keycap 上底收缩比
+    float keyH = 8.0f;                    // keycap 高度
+    float plateW = 340.0f, plateD = 240.0f, plateT = 2.0f;  // plate
+    std::vector<Slot> slots;              // plate 开孔
 };
 
 bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err);
