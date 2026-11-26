@@ -29,6 +29,9 @@
 #include <cmath>
 #include <string>
 #include <vector>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 // ---------------- 着色器 ----------------
 static const char* OBJ_VS = R"glsl(
@@ -283,6 +286,9 @@ static void buildGrid(DrawObj& g) {
 }
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);   // 中文状态信息在 Windows 控制台不再乱码
+#endif
     std::printf("PCB Case Tool 启动中...\n");
     help();
 

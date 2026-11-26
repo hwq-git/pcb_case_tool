@@ -280,6 +280,7 @@ bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
     std::ifstream f(path);
     if (!f) { if(err) *err="无法打开文件: "+path; return false; }
     std::vector<Vec3> vp, vn;
+    int faceLines = 0;
     std::string line;
     while (std::getline(f,line)) {
         if (line.empty()||line[0]=='#') continue;
@@ -288,6 +289,7 @@ bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
         if (kw=="v") { float x,y,z; if(is>>x>>y>>z) vp.push_back(Vec3(x,y,z)); }
         else if (kw=="vn") { float x,y,z; if(is>>x>>y>>z) vn.push_back(Vec3(x,y,z)); }
         else if (kw=="f") {
+            ++faceLines;
             std::vector<int> vi, ni;
             std::string tok;
             while (is>>tok) {
@@ -328,7 +330,15 @@ bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
             }
         }
     }
-    if (out.idx.empty()) { if(err) *err="未识别的 OBJ 格式"; return false; }
+    if (out.idx.empty()) {
+        if (err) {
+            if (faceLines==0)
+                *err="文件里没有面(f)定义，不是文本 OBJ 模型（编译生成的 .obj 目标文件属正常）";
+            else
+                *err="OBJ 面索引无效或越界，请检查 f 行顶点编号（应从 1 开始）";
+        }
+        return false;
+    }
     out.name="OBJ";
     return true;
 }
