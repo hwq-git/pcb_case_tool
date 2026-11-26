@@ -146,7 +146,9 @@ static bool   gDragRotate=false, gDragPan=false;
 static double gLastX=0,gLastY=0;
 
 static void resetCamera() {
-    Vec3 lo,hi; meshBounds(gCaseMesh,lo,hi);
+    // 查看导入模型时以模型为取景中心，否则仍对准默认外壳
+    const Mesh& ref = gUserLoaded ? gUserMesh : gCaseMesh;
+    Vec3 lo,hi; meshBounds(ref,lo,hi);
     gTarget=Vec3((lo.x+hi.x)*0.5f,(lo.y+hi.y)*0.5f,(lo.z+hi.z)*0.5f);
     float span=std::max(hi.x-lo.x,std::max(hi.y-lo.y,hi.z-lo.z));
     gDist=std::max(20.0f, span*2.0f);
@@ -190,6 +192,7 @@ static void scrollCB(GLFWwindow*,double,double y) {
 static void rebuildCase() {
     std::string err;
     if (!loadConfig(gConfigPath,gCfg,&err)) { gStatus="配置错误: "+err; std::fprintf(stderr,"%s\n",gStatus.c_str()); return; }
+    gUserLoaded=false;   // F5 重建外壳时回到建模模式
     buildCase(gCfg,gCaseMesh);
     buildBoard(gCfg,gBoardMesh);
     buildComponentBox(gCfg,gKeepoutMesh);
@@ -216,7 +219,8 @@ static void openModelFile(const std::string& path) {
     Vec3 lo,hi; meshBounds(m,lo,hi);
     Vec3 c((lo.x+hi.x)*0.5f,(lo.y+hi.y)*0.5f,(lo.z+hi.z)*0.5f);
     m.translate(Vec3(-c.x,-lo.y,-c.z));
-    uploadMesh(gUserObj,m,Vec3(0.35f,0.72f,0.92f));
+    gUserMesh=m;
+    uploadMesh(gUserObj,gUserMesh,Vec3(0.35f,0.72f,0.92f));
     gUserLoaded=true;
     gStatus="已加载 "+path+" ("+std::to_string(m.triCount())+" 三角形)";
     std::printf("[OK] %s\n",gStatus.c_str());
@@ -364,10 +368,13 @@ int main(int argc, char** argv) {
             glBindVertexArray(d.vao);
             glDrawElements(GL_TRIANGLES,(GLsizei)d.count,GL_UNSIGNED_INT,nullptr);
         };
-        drawObj(gCaseObj);
-        if (gShowBoard) drawObj(gBoardObj);
-        if (gShowKeepout) drawObj(gKeepoutObj);
-        if (gUserLoaded) drawObj(gUserObj);
+        if (gUserLoaded) {
+            drawObj(gUserObj);          // 查看模式：只显示导入的模型，避免与外壳叠加
+        } else {
+            drawObj(gCaseObj);
+            if (gShowBoard) drawObj(gBoardObj);
+            if (gShowKeepout) drawObj(gKeepoutObj);
+        }
 
         glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
         glBindVertexArray(0);
