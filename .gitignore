@@ -1,0 +1,7 @@
+build/
+*.exe
+*.dll
+case_output.stl
+*.log
+gui_log*.txt
+config.bak
