@@ -91,6 +91,7 @@ cutout = 0, -15, 12, 4, 7   # 前面 USB 口
 | `plate` | 带矩形开孔的平板 | `config_laptop_a/b/c/d.ini` |
 
 完整参数说明、笔记本四面示例和常见问题见 **TUTORIAL.md**。
+项目状态、未完成功能清单与交接说明见 **PROJECT_STATUS.md**（新会话接手前请先读）。
 
 ## 实现要点
 
