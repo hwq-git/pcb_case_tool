@@ -219,6 +219,7 @@ gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL）
 demo_model.*          同一模型的 PLY / OFF / glTF / GLB 四份演示文件
 config*.ini           默认配置与各种示例
 TUTORIAL.md           配置预设与建模教程
+CHANGELOG.md          本轮改动变更说明（含 ImGui 源码清单与踩坑，便于团队同步）
 PROJECT_STATUS.md     完整状态与踩坑记录
 HANDOVER.md           新分支接手入口摘要
 ```
