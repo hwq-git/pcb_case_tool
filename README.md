@@ -177,5 +177,6 @@ selftest.cpp          无头回归自检（纳入构建）
 gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL）
 config*.ini           默认配置与各种示例
 TUTORIAL.md           配置预设与建模教程
-PROJECT_STATUS.md     项目状态与交接（新会话接手前请先读）
+PROJECT_STATUS.md     完整状态与踩坑记录
+HANDOVER.md           新分支接手入口摘要
 ```

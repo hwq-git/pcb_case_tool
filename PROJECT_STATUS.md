@@ -1,6 +1,7 @@
 # PCB Case Tool — 项目状态与交接
 
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
+> **新分支入口**：`HANDOVER.md`（`dev/next-stage` 分支，基线 `ee0c5a8`）。本文保留完整历史与细节。
 > **更新时间**：2026-11-27（新增颜色渲染：OBJ 顶点色 / MTL Kd / ini 配色；自检扩到 97 项）
 > **Git 状态**：`4108443` 为上一批 HUD/开孔/导出/自检改动；颜色渲染作为紧接着的本地提交
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
@@ -271,4 +272,5 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 | `test_vertex_color.obj` | OBJ 顶点色演示（渐变钻石） |
 | `preview_color.png` | 颜色渲染预览（MTL 彩色钻石） |
 | `build_mingw.sh` / `run.sh` | 构建 / 运行脚本 |
-| `PROJECT_STATUS.md` | 本文件 |
+| `PROJECT_STATUS.md` | 本文件（完整状态与踩坑） |
+| `HANDOVER.md` | 新分支 `dev/next-stage` 的接手入口摘要 |
