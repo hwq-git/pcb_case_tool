@@ -189,6 +189,14 @@ static int compCount(const std::string& t) {
     return 0;
 }
 struct AccessorInfo { size_t base=0, stride=0, count=0, comp=0, ncomp=0; };
+// 整数属性是否需要归一化，按 accessor.normalized 决定（UV / COLOR_0 / WEIGHTS_0 常用）。
+static bool accessorNormalized(const JV& root, int idx, bool def=false) {
+    if (idx<0) return def;
+    const JV& accessors=root.get("accessors");
+    if ((size_t)idx>=accessors.arr.size()) return def;
+    const JV& v=accessors.arr[idx].get("normalized");
+    return v.type==JV::Bool?v.b:def;
+}
 static bool accessorInfo(const JV& root, int idx, AccessorInfo& ai, std::string* err) {
     const JV& accessors=root.get("accessors");
     if (idx<0 || (size_t)idx>=accessors.arr.size()) return false;
@@ -383,6 +391,24 @@ static std::string dirOf(const std::string& path) {
     size_t slash=path.find_last_of("\\/");
     return slash==std::string::npos?"":path.substr(0,slash+1);
 }
+// glTF 外部 uri 使用百分号编码（空格 / 中文路径常见），拼接路径前先还原为 UTF-8。
+static std::string uriDecode(const std::string& s) {
+    std::string out;
+    for (size_t i=0;i<s.size();++i) {
+        if (s[i]=='%' && i+2<s.size()) {
+            auto hex=[](char c)->int {
+                if (c>='0'&&c<='9') return c-'0';
+                if (c>='a'&&c<='f') return c-'a'+10;
+                if (c>='A'&&c<='F') return c-'A'+10;
+                return -1;
+            };
+            int a=hex(s[i+1]), b=hex(s[i+2]);
+            if (a>=0 && b>=0) { out.push_back((char)((a<<4)|b)); i+=2; continue; }
+        }
+        out.push_back(s[i]);
+    }
+    return out;
+}
 
 // 取 image 的原始字节：外部 uri / data URI / GLB bufferView
 static bool gltfImageBytes(const JV& root, const std::vector<unsigned char>& bin,
@@ -397,7 +423,7 @@ static bool gltfImageBytes(const JV& root, const std::vector<unsigned char>& bin
                 return false;
             return b64decode(uri.substr(comma+1),bytes);
         }
-        return readAll(dirOf(modelPath)+uri,bytes,nullptr);
+        return readAll(dirOf(modelPath)+uriDecode(uri),bytes,nullptr);
     }
     int bv=img.get("bufferView").asInt(-1);
     const std::vector<JV>& views=root.get("bufferViews").arr;
@@ -426,7 +452,9 @@ static GltfTextureInfo buildGltfTextureInfo(const JV& root, const std::vector<un
         std::vector<unsigned char> bytes; std::string name;
         if (!gltfImageBytes(root,bin,modelPath,imgs[i],bytes,name)) continue;
         std::string err;
-        if (!decodeImageBytes(bytes,name,true,info.images[i],&err))
+        // glTF 的 UV 原点就是图片左上角；stb 解码后首行即顶行，直接上传后
+        // v=0 正好取到顶行，不能再翻转 V（翻转会把贴图上下颠倒）。
+        if (!decodeImageBytes(bytes,name,false,info.images[i],&err))
             std::fprintf(stderr,"[glTF 贴图] image %zu: %s\n",i,err.c_str());
     }
     const std::vector<JV>& mats=root.get("materials").arr;
@@ -464,7 +492,8 @@ static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>&
         bool hasNor=norIdx>=0 && readVec3Accessor(root,bin,norIdx,nor,false,nullptr)
                     && nor.size()==pos.size();
         int colIdx=prim.get("attributes").get("COLOR_0").asInt(-1);
-        bool hasCol=colIdx>=0 && readVec3Accessor(root,bin,colIdx,col,true,nullptr)
+        bool hasCol=colIdx>=0
+                    && readVec3Accessor(root,bin,colIdx,col,accessorNormalized(root,colIdx,true),nullptr)
                     && col.size()==pos.size();
         int idxIdx=prim.get("indices").asInt(-1);
         if (idxIdx>=0) {
@@ -478,11 +507,15 @@ static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>&
         Vec3 baseFactor(1,1,1);
         if (texInfo && matIdx>=0 && (size_t)matIdx<texInfo->mats.size())
             baseFactor=texInfo->mats[matIdx].factor;
-        if (!hasCol) { col.assign(pos.size(),baseFactor); hasCol=true; }
+        // glTF 规定 baseColorFactor 调制顶点色；无 COLOR_0 时它直接作为整片颜色。
+        if (!hasCol) { col.assign(pos.size(),Vec3(1,1,1)); hasCol=true; }
+        for (size_t k=0;k<col.size();++k)
+            col[k]=Vec3(col[k].x*baseFactor.x,col[k].y*baseFactor.y,col[k].z*baseFactor.z);
         // TEXCOORD_0 + baseColorTexture -> 逐顶点 UV / 贴图索引
+        int uvIdx=prim.get("attributes").get("TEXCOORD_0").asInt(-1);
         std::vector<Vec2> uvs;
-        bool hasUV=texInfo && readVec2Accessor(root,bin,
-                       prim.get("attributes").get("TEXCOORD_0").asInt(-1),uvs,false,nullptr)
+        bool hasUV=texInfo && readVec2Accessor(root,bin,uvIdx,uvs,
+                       accessorNormalized(root,uvIdx,false),nullptr)
                     && uvs.size()==pos.size();
         int imageId=(texInfo && matIdx>=0 && (size_t)matIdx<texInfo->mats.size())
                     ? texInfo->mats[matIdx].baseTex : -1;
@@ -498,8 +531,8 @@ static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>&
             int ji=prim.get("attributes").get("JOINTS_0").asInt(-1);
             int wi=prim.get("attributes").get("WEIGHTS_0").asInt(-1);
             useSkin=ji>=0 && wi>=0
-                    && readVec4Accessor(root,bin,ji,jointF,false,err)
-                    && readVec4Accessor(root,bin,wi,weightF,true,err)
+                    && readVec4Accessor(root,bin,ji,jointF,accessorNormalized(root,ji,false),err)
+                    && readVec4Accessor(root,bin,wi,weightF,accessorNormalized(root,wi,true),err)
                     && jointF.size()==pos.size()*4 && weightF.size()==pos.size()*4;
         }
         if (useSkin) {
@@ -604,7 +637,7 @@ bool loadGLTF(const std::string& path, Mesh& out, std::string* err) {
             } else if (!uri.empty()) {
                 size_t slash=path.find_last_of("\\/");
                 std::string dir=(slash==std::string::npos)?"":path.substr(0,slash+1);
-                if (!readAll(dir+uri,bin,err)) return false;
+                if (!readAll(dir+uriDecode(uri),bin,err)) return false;
             }
         }
     }

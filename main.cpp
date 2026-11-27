@@ -152,7 +152,10 @@ static GLuint makeTextureGL(const MeshTexture& t) {
     glGenTextures(1,&id);
     glBindTexture(GL_TEXTURE_2D,id);
     glPixelStorei(GL_UNPACK_ALIGNMENT,1);
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,t.width,t.height,0,GL_RGBA,GL_UNSIGNED_BYTE,t.rgba.data());
+    // PNG/JPEG 解码出来的是 sRGB 字节。片元着色器末尾会做 gamma 输出，
+    // 因此纹理必须用 sRGB 内部格式让 GL 先转成线性，否则颜色会被二次提亮、发白。
+    glTexImage2D(GL_TEXTURE_2D,0,GL_SRGB8_ALPHA8,t.width,t.height,0,
+                 GL_RGBA,GL_UNSIGNED_BYTE,t.rgba.data());
     glGenerateMipmap(GL_TEXTURE_2D);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);

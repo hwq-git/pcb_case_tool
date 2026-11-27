@@ -621,7 +621,8 @@ int main() {
         Mesh gm;
         ok(loadMeshAuto(gtf,gm,&err) && gm.triCount()==1 && gm.hasTextures()
            && gm.textures.size()==1, "glTF baseColorTexture / 外部图片 URI 加载成功");
-        ok(gm.textures.size()==1 && gm.textures[0].flipY, "glTF 贴图标记为翻转 V");
+        ok(gm.textures.size()==1 && !gm.textures[0].flipY,
+           "glTF 贴图不翻转 V（UV 原点与 stb 解码首行一致）");
         ok(gm.uv.size()==3 && std::fabs(gm.uv[0].x)<1e-5f
            && std::fabs(gm.uv[1].x-1.0f)<1e-5f && gm.texId[0]==0,
            "glTF TEXCOORD_0 正确映射到顶点");
@@ -637,6 +638,30 @@ int main() {
         Mesh simp=simplifyMesh(many,12);
         ok(simp.hasTextures() && simp.uv.size()==simp.pos.size()
            && simp.texId.size()==simp.pos.size(), "简化后 UV / 贴图随网格保留");
+
+        // 回归：旧 simplifyMesh 把每个三角形的 3 个 UV 都写成首顶点，贴图会塌成单色块。
+        Mesh uvm; uvm.textures.push_back(tex);
+        // 100 个三角形 / 300 个顶点分布在 7³ 体素中心，刚好越过 99 面阈值触发简化，
+        // 又不会因聚类塌缩成退化面，能真实检查逐顶点 UV 是否被保留。
+        for (int t=0;t<100;++t) {
+            uint32_t b=(uint32_t)uvm.pos.size();
+            for (int j=0;j<3;++j) {
+                int id=t*3+j;
+                float gx=(float)(id%7)+0.5f, gy=(float)((id/7)%7)+0.5f, gz=(float)(id/49)+0.5f;
+                uvm.pos.push_back(Vec3(gx,gy,gz));
+                uvm.uv.push_back(j==0?Vec2(0,0):(j==1?Vec2(1,0):Vec2(0,1)));
+                uvm.texId.push_back(0);
+            }
+            uvm.idx.push_back(b); uvm.idx.push_back(b+1); uvm.idx.push_back(b+2);
+        }
+        Mesh us=simplifyMesh(uvm,99);
+        bool varied=false;
+        for (size_t i=0;i+2<us.uv.size();i+=3) {
+            if (std::fabs(us.uv[i].x-us.uv[i+1].x)>1e-5f
+                || std::fabs(us.uv[i].y-us.uv[i+2].y)>1e-5f) { varied=true; break; }
+        }
+        ok(us.hasTextures() && us.uv.size()==us.pos.size() && varied,
+           "简化后逐顶点 UV 保持不同（不会塌成单色三角形）");
 
         ModelManager mm;
         OpenReport rep=mm.openFiles({"test_model.obj","test_texture.png"});

@@ -371,13 +371,13 @@ Mesh simplifyMesh(const Mesh& src, size_t maxTris) {
             Vec3 fc=(src.col[a]+src.col[b]+src.col[c])*(1.0f/3.0f);
             out.col.push_back(fc); out.col.push_back(fc); out.col.push_back(fc);
         }
-        // UV / 贴图按三角形首顶点保留；简化不改变纹理坐标本身。
+        // UV / 贴图逐顶点保留原始索引对应的坐标。旧实现把三个顶点都写成首顶点 UV，
+        // 简化后每个三角形会塌成一坨单色，贴图位置看起来完全错乱。
         if (useUV || useTex) {
-            Vec2 fuv = useUV ? src.uv[src.idx[i]] : Vec2(0,0);
-            int ftex = useTex ? src.texId[src.idx[i]] : -1;
             for (int j=0;j<3;++j) {
-                if (useUV) out.uv.push_back(fuv);
-                if (useTex) out.texId.push_back(ftex);
+                uint32_t srcIdx=src.idx[i+j];
+                if (useUV) out.uv.push_back(src.uv[srcIdx]);
+                if (useTex) out.texId.push_back((srcIdx<(uint32_t)src.texId.size())?src.texId[srcIdx]:-1);
             }
         }
         out.idx.push_back(base); out.idx.push_back(base+1); out.idx.push_back(base+2);

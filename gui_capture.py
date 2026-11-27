@@ -2,7 +2,8 @@
 """GUI 实拍工具：启动 pcb_case.exe，模拟按键/拖放，用 GDI 截屏写 PNG（无 PIL 依赖）。
 用法: python gui_capture.py <输出目录> [场景名...]
 场景: default / help / export / round_cutout / round_slot / multi / color_case / color_mtl / color_vc
-      / formats / imgui / slice / slice_export / slice_imgui
+      / formats / imgui / slice / slice_export / slice_imgui / user_texture
+user_texture 用环境变量 PCB_CAPTURE_FILES 指定文件（分号分隔），可放模型 + 外置贴图。
 """
 import ctypes
 import os
@@ -279,6 +280,12 @@ def main():
             app = App(["test_color_model.obj"])
         elif scene == "color_vc":
             app = App(["test_vertex_color.obj"])
+        elif scene == "user_texture":
+            raw = os.environ.get("PCB_CAPTURE_FILES", "")
+            paths = [p for p in raw.split(";") if p]
+            if not paths:
+                raise ValueError("user_texture 需要设置 PCB_CAPTURE_FILES（分号分隔路径）")
+            app = App(paths)
         else:
             raise ValueError("未知场景 " + scene)
         try:
@@ -360,6 +367,8 @@ def main():
             elif scene == "slice_imgui":
                 key(0x49)   # I：打开 ImGui 参数面板（切片区默认展开在最上方）
                 app.shot(os.path.join(out, "shot_slice_imgui.png"))
+            elif scene == "user_texture":
+                app.shot(os.path.join(out, "shot_user_texture.png"))
             elif scene == "formats":
                 exts = ("ply", "off", "glb", "gltf")
                 paths = [os.path.join(ROOT, "demo_model." + e) for e in exts]

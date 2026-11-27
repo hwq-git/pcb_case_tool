@@ -1,11 +1,27 @@
 # 变更说明（2026-11-27）
 
-> 四轮变更按时间倒序记录：本轮 3D 文件贴图支持 → glTF/GLB 蒙皮修复 → `dev/3d-slicing`（3D 打印切片）→ `dev/next-stage`（可选 ImGui + 六格式）。
+> 五轮变更按时间倒序记录：贴图颜色 / UV 修复 → 3D 文件贴图支持 → glTF/GLB 蒙皮修复 → `dev/3d-slicing`（3D 打印切片）→ `dev/next-stage`（可选 ImGui + 六格式）。
 > **配套文档**：[`README.md`](README.md) 用法、[`TUTORIAL.md`](TUTORIAL.md) 教程、[`PROJECT_STATUS.md`](PROJECT_STATUS.md) 完整状态与全量踩坑表、[`HANDOVER.md`](HANDOVER.md) 接手入口
 
 ---
 
-## 0. 本轮：打开 3D 文件时支持贴图（已提交 `a484861`）
+## 本轮：贴图颜色 / UV 修复（2026-11-27 晚）
+
+**现象**：用户 GLB（泳装角色 + 伞）贴图发白、伞橙色扇形位置与在线查看器相反；模型与图片分开时 UV 看起来完全错乱。自检 **157 → 158** 项，全通过。
+
+| 变更 | 文件 |
+|---|---|
+| 纹理改用 `GL_SRGB8_ALPHA8` 上传，避免 sRGB  texel 被当作线性色后又做一次 gamma 输出 | `main.cpp` |
+| 取消 glTF 贴图多余的 V 翻转：stb 解码首行即图片顶行，直接上传后 v=0 已对应顶行 | `gltf_io.cpp` |
+| `simplifyMesh` 改为逐顶点保留 UV / texId，防止超过 4 万面后每个三角形塌成单色块 | `mesh.cpp` |
+| `baseColorFactor` 调制 `COLOR_0`；UV / COLOR_0 / JOINTS_0 / WEIGHTS_0 按 `accessor.normalized` 归一化；外部 `.bin` / 图片 URI 做百分号解码 | `gltf_io.cpp` |
+| 新增「简化后逐顶点 UV 保持不同」断言；`gui_capture.py` 增加 `user_texture` 场景（环境变量 `PCB_CAPTURE_FILES` 指定模型 + 贴图路径） | `selftest.cpp`, `gui_capture.py` |
+
+**验证**：主构建与 `-DPCB_ENABLE_IMGUI=OFF` 降级构建均 **158 / 158**。GUI 实拍 `gui_shots_texture_fix/shot_angle2.png`（正面）中泳装、伞橙色扇形的位置与用户参考图一致，颜色不再发白。
+
+---
+
+## 上一轮：打开 3D 文件时支持贴图（已提交 `a484861`）
 
 **能力**：查看带贴图的 glTF/GLB 与 OBJ+MTL 时直接显示基础色贴图；也可把图片文件与 3D 模型一起选中/拖入，作为显式贴图套到模型上。自检 **145 → 157** 项，全通过。
 
@@ -15,7 +31,7 @@
 | `Mesh` 增加逐顶点 UV / 贴图索引与贴图列表；`mergeMesh` 去重重映射、`simplifyMesh` 简化后保留 UV / 贴图，独立图片按 XZ 包围盒生成平面 UV | `mesh.h/cpp`, `texture_io.cpp` |
 | glTF/GLB 解析 `images`（外部 uri / data URI / bufferView）、`textures`、`materials.baseColorTexture`，读 `TEXCOORD_0`，`baseColorFactor` 作为调制色；GLB 内嵌 PNG 与 `.gltf` 同目录 JPG 均已实测 | `gltf_io.cpp` |
 | OBJ 解析 `vt` 与 MTL `map_Kd`；文件对话框过滤器加入图片类型，命令行/拖放支持「模型 + 图片」一起打开，1 张覆盖全部模型，多张按顺序对应 | `mesh.cpp`, `mesh_io.cpp`, `model_manager.cpp/h`, `main.cpp` |
-| 着色器增加 UV 属性与 `sampler2D`，按贴图分组重排索引、逐组绑纹理；glTF 贴图翻转 V、OBJ 不翻转；`C` 键关闭顶点色后贴图仍显示 | `main.cpp` |
+| 着色器增加 UV 属性与 `sampler2D`，按贴图分组重排索引、逐组绑纹理；当时误判 glTF 贴图需翻转 V（后被本轮修正）、OBJ 不翻转；`C` 键关闭顶点色后贴图仍显示 | `main.cpp` |
 
 **验证**：`./build_mingw.sh` 157/157；`-DPCB_ENABLE_IMGUI=OFF` 降级构建 157/157。GUI 实拍 `gui_shots_texture/shot_gltf.png`、`shot_glb.png`：用户两个角色显示泳装/伞的彩色贴图；`shot_obj.png`：OBJ 四色棋盘；`shot_external.png`：模型 + 独立 PNG 生效。
 

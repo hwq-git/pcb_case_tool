@@ -17,7 +17,7 @@
 ## 快速开始
 
 ```bash
-# 编译（会自动跑一遍 157 项无头回归自检）
+# 编译（会自动跑一遍 158 项无头回归自检）
 ./build_mingw.sh
 
 # 运行（llvmpipe 软件渲染，必须走这个脚本）
@@ -196,7 +196,7 @@ glTF 读取是实用子集：只处理三角形列表（mode=4），显示基础
 ## 回归自检与实拍
 
 ```bash
-./build/selftest.exe              # 157 项：配置、绕序、开孔、6 格式回读、颜色、切片、蒙皮、贴图
+./build/selftest.exe              # 158 项：配置、绕序、开孔、6 格式回读、颜色、切片、蒙皮、贴图
 python gui_capture.py gui_shots   # 启动窗口、模拟按键/多文件拖放/另存为，逐场景截 PNG
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板开关 + 四种新格式并排加载
 ```
@@ -234,7 +234,7 @@ third_party/stb/      vendored stb_image v2.34（public domain）
 case_builder.h/cpp    配置解析、轮廓开孔、五种形状、分件生成
 slicer.h/cpp          3D 切片引擎：三角-平面求交、轮廓缝合、外壳偏移、填充、G-code/SVG/DXF
 math3d.h              Vec3 / Mat4（复用自黑洞项目）
-selftest.cpp          157 项无头回归自检（纳入构建，含切片/蒙皮/贴图专项）
+selftest.cpp          158 项无头回归自检（纳入构建，含切片/蒙皮/贴图专项）
 gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL）
 demo_model.*          同一模型的 PLY / OFF / glTF / GLB 四份演示文件
 config*.ini           默认配置与各种示例
