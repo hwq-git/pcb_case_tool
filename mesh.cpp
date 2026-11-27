@@ -1,4 +1,5 @@
 #include "mesh.h"
+#include "texture_io.h"
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -270,6 +271,31 @@ void mergeMesh(Mesh& dst, const Mesh& src) {
         size_t n=std::min(src.col.size(), src.pos.size());
         for (size_t i=0;i<n;++i) dst.col[base+i]=src.col[i];
     }
+    // 贴图去重后重新映射索引：同一 glTF 的多个 primitive 常共用一张图。
+    std::vector<int> texMap(src.textures.size());
+    for (size_t i=0;i<src.textures.size();++i) {
+        int found=-1;
+        for (size_t j=0;j<dst.textures.size();++j) {
+            const MeshTexture& a=dst.textures[j], &b=src.textures[i];
+            if (a.name==b.name && a.width==b.width && a.height==b.height
+                && a.flipY==b.flipY && a.rgba==b.rgba) { found=(int)j; break; }
+        }
+        if (found<0) { found=(int)dst.textures.size(); dst.textures.push_back(src.textures[i]); }
+        texMap[i]=found;
+    }
+    bool useUV = !src.uv.empty() && src.uv.size()==src.pos.size();
+    bool useTex = !src.texId.empty() && src.texId.size()==src.pos.size();
+    if (useUV || useTex) {
+        dst.uv.resize(base, Vec2(0,0));
+        dst.texId.resize(base, -1);
+        dst.uv.resize(dst.pos.size(), Vec2(0,0));
+        dst.texId.resize(dst.pos.size(), -1);
+        for (size_t i=0;i<src.pos.size();++i) {
+            dst.uv[base+i]=useUV?src.uv[i]:Vec2(0,0);
+            int id=useTex?src.texId[i]:-1;
+            dst.texId[base+i]=(id>=0 && id<(int)texMap.size())?texMap[id]:-1;
+        }
+    }
 }
 
 // 顶点聚类简化：把包围盒划成体素网格，同一体素内的顶点合并为一个（取平均位置）。
@@ -327,6 +353,11 @@ Mesh simplifyMesh(const Mesh& src, size_t maxTris) {
     out.nor.reserve(src.idx.size());
     out.idx.reserve(src.idx.size());
     if (src.hasColors()) out.col.reserve(src.idx.size());
+    out.textures=src.textures;   // 简化只改几何，贴图随网格保留
+    bool useUV=src.hasUV();
+    bool useTex=!src.texId.empty() && src.texId.size()==src.pos.size();
+    if (useUV) out.uv.reserve(src.idx.size());
+    if (useTex) out.texId.reserve(src.idx.size());
     for (size_t i=0;i<src.idx.size();i+=3) {
         uint32_t a=remap[src.idx[i]], b=remap[src.idx[i+1]], c=remap[src.idx[i+2]];
         if (a==b || b==c || a==c) continue;  // 退化面丢弃
@@ -339,6 +370,15 @@ Mesh simplifyMesh(const Mesh& src, size_t maxTris) {
         if (src.hasColors()) {
             Vec3 fc=(src.col[a]+src.col[b]+src.col[c])*(1.0f/3.0f);
             out.col.push_back(fc); out.col.push_back(fc); out.col.push_back(fc);
+        }
+        // UV / 贴图按三角形首顶点保留；简化不改变纹理坐标本身。
+        if (useUV || useTex) {
+            Vec2 fuv = useUV ? src.uv[src.idx[i]] : Vec2(0,0);
+            int ftex = useTex ? src.texId[src.idx[i]] : -1;
+            for (int j=0;j<3;++j) {
+                if (useUV) out.uv.push_back(fuv);
+                if (useTex) out.texId.push_back(ftex);
+            }
         }
         out.idx.push_back(base); out.idx.push_back(base+1); out.idx.push_back(base+2);
     }
@@ -427,19 +467,39 @@ bool saveSTL(const std::string& path, const Mesh& m, std::string* err) {
 }
 
 // ---------- OBJ ----------
-// 只读 mtllib 中的 newmtl / Kd，不引入材质库依赖。
+// 只读 mtllib 中的 newmtl / Kd / map_Kd，不引入材质库依赖。
 // 路径相对 OBJ 所在目录，并走宽字符通道以支持中文目录。
-static void loadMTLFile(const std::string& path, std::unordered_map<std::string,Vec3>& mats) {
+struct MtlEntry {
+    Vec3 col;
+    int tex=-1;              // out.textures 下标，-1 无贴图
+    MtlEntry() : col(1,1,1) {}
+};
+static void loadMTLFile(const std::string& path, const std::string& objDir,
+                        std::unordered_map<std::string,MtlEntry>& mats, Mesh& out) {
     std::ifstream f=openMeshFile(path,std::ios::in);
     if (!f) return;
     std::string cur, line;
     while (std::getline(f,line)) {
         std::istringstream is(line);
         std::string kw; is>>kw;
-        if (kw=="newmtl") { is>>cur; }
+        if (kw=="newmtl") { is>>cur; mats[cur]=MtlEntry(); }
         else if (kw=="Kd" && !cur.empty()) {
             float r,g,b;
-            if (is>>r>>g>>b) mats[cur]=normColor(r,g,b);
+            if (is>>r>>g>>b) mats[cur].col=normColor(r,g,b);
+        }
+        else if (kw=="map_Kd" && !cur.empty()) {
+            std::string rest; std::getline(is,rest);
+            size_t p=rest.find_first_not_of(" \t\r\n");
+            if (p==std::string::npos || rest[p]=='-') continue;   // 忽略 -s/-o 等选项
+            std::string texPath=rest.substr(p);
+            while (!texPath.empty() && (texPath.back()=='\r' || texPath.back()==' ')) texPath.pop_back();
+            bool absolute=!texPath.empty() && (texPath[0]=='/' || texPath[0]=='\\'
+                           || (texPath.size()>1 && texPath[1]==':'));
+            MeshTexture tex;
+            if (loadTextureFile(absolute?texPath:(objDir+texPath),false,tex,nullptr)) {
+                out.textures.push_back(tex);
+                mats[cur].tex=(int)out.textures.size()-1;
+            }
         }
     }
 }
@@ -449,10 +509,12 @@ bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
     std::ifstream f = openMeshFile(path, std::ios::in);
     if (!f) { if(err) *err="无法打开文件: "+path; return false; }
     std::vector<Vec3> vp, vn, vc;
+    std::vector<Vec2> vt;
     std::vector<char> hasVC;
-    std::unordered_map<std::string,Vec3> mats;
+    std::unordered_map<std::string,MtlEntry> mats;
     Vec3 faceCol(1,1,1);
-    bool anyCol=false;
+    int faceTex=-1;
+    bool anyCol=false, anyTex=false;
     int faceLines = 0;
     std::string line;
     while (std::getline(f,line)) {
@@ -470,40 +532,46 @@ bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
             }
         }
         else if (kw=="vn") { float x,y,z; if(is>>x>>y>>z) vn.push_back(Vec3(x,y,z)); }
+        else if (kw=="vt") { float u,v; if(is>>u>>v) vt.push_back(Vec2(u,v)); }
         else if (kw=="mtllib") {
             std::string lib;
             size_t slash=path.find_last_of("\\/");
             std::string dir=(slash==std::string::npos)?"":path.substr(0,slash+1);
-            while (is>>lib) loadMTLFile(dir+lib,mats);
+            while (is>>lib) loadMTLFile(dir+lib,dir,mats,out);
         }
         else if (kw=="usemtl") {
             std::string name; is>>name;
-            std::unordered_map<std::string,Vec3>::iterator it=mats.find(name);
-            faceCol = (it==mats.end()) ? Vec3(1,1,1) : it->second;
+            std::unordered_map<std::string,MtlEntry>::iterator it=mats.find(name);
+            faceCol=(it==mats.end())?Vec3(1,1,1):it->second.col;
+            faceTex=(it==mats.end())?-1:it->second.tex;
             if (it!=mats.end()) anyCol=true;
+            if (faceTex>=0) anyTex=true;
         }
         else if (kw=="f") {
             ++faceLines;
-            std::vector<int> vi, ni;
+            std::vector<int> vi, ni, ti;
             std::string tok;
             while (is>>tok) {
-                int v=0,nnx=0;
                 // 支持 v / v/vt / v//vn / v/vt/vn
                 size_t s1=tok.find('/');
                 std::string sv = s1==std::string::npos?tok:tok.substr(0,s1);
-                v=std::atoi(sv.c_str());
+                int v=std::atoi(sv.c_str()), t=0, nnx=0;
                 if (s1!=std::string::npos) {
                     size_t s2=tok.find('/',s1+1);
+                    std::string st=(s2==std::string::npos)?tok.substr(s1+1):tok.substr(s1+1,s2-s1-1);
+                    if (!st.empty()) t=std::atoi(st.c_str());
                     if (s2!=std::string::npos && s2+1<tok.size())
                         nnx=std::atoi(tok.substr(s2+1).c_str());
                 }
                 auto fix=[](int i,size_t n)->int{ return i>0?i-1:(i<0?(int)n+i:i); };
                 vi.push_back(fix(v,vp.size())); ni.push_back(fix(nnx,vn.size()));
+                ti.push_back(fix(t,vt.size()));
             }
             // 三角化（fan）
             for (size_t k=1;k+1<vi.size();++k) {
                 int tri[3]={vi[0],vi[k],vi[k+1]};
                 int ntr[3]={ni[0],ni[k],ni[k+1]};
+                int ttr[3]={ti[0],ti[k],ti[k+1]};
                 // 先校验索引合法性，避免部分写入导致越界
                 bool valid=true;
                 for (int j=0;j<3;++j)
@@ -514,10 +582,16 @@ bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
                 uint32_t base=(uint32_t)out.pos.size();
                 for (int j=0;j<3;++j) {
                     out.pos.push_back(vp[tri[j]]);
-                    // 顶点色优先，否则用当前 usemtl 的 Kd
+                    // 顶点色优先，否则用当前 usemtl 的 Kd（贴图时作为调制色）
                     Vec3 c=faceCol;
                     if (tri[j]>=0 && tri[j]<(int)hasVC.size() && hasVC[tri[j]]) c=vc[tri[j]];
                     out.col.push_back(c);
+                    if (anyTex) {
+                        Vec2 uv(0,0);
+                        if (ttr[j]>=0 && ttr[j]<(int)vt.size()) uv=vt[ttr[j]];
+                        out.uv.push_back(uv);
+                        out.texId.push_back(faceTex);
+                    }
                 }
                 if (hasN) {
                     for (int j=0;j<3;++j) out.nor.push_back(vn[ntr[j]]);

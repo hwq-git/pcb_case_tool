@@ -18,7 +18,7 @@ struct LoadedModel {
 struct OpenReport {
     size_t loaded=0, failed=0;
     size_t origTris=0, shownTris=0;
-    size_t simplified=0, colored=0;
+    size_t simplified=0, colored=0, textured=0;
     std::vector<std::string> errors;
 };
 

@@ -7,6 +7,7 @@
 #include "mesh.h"
 #include "mesh_io.h"
 #include "mesh_formats.h"
+#include "texture_io.h"
 #include "model_manager.h"
 #include "case_builder.h"
 #include "slicer.h"
@@ -17,6 +18,7 @@
 #include <vector>
 #include <algorithm>
 #include <iterator>
+#include <sstream>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -28,6 +30,49 @@ static int gPass=0, gFail=0;
 static void ok(bool cond, const std::string& msg) {
     if (cond) { ++gPass; std::printf("  [PASS] %s\n", msg.c_str()); }
     else      { ++gFail; std::printf("  [FAIL] %s\n", msg.c_str()); }
+}
+
+// 构造带基础色贴图的合成 glTF：一个三角形 + data URI 顶点缓冲 + 外部测试 PNG
+static std::string texB64(const unsigned char* p, size_t n) {
+    static const char* tab="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    for (size_t i=0;i<n;i+=3) {
+        unsigned a=p[i], b=(i+1<n)?p[i+1]:0, c=(i+2<n)?p[i+2]:0;
+        out.push_back(tab[a>>2]);
+        out.push_back(tab[((a&3)<<4)|(b>>4)]);
+        out.push_back(i+1<n?tab[((b&15)<<2)|(c>>6)]:'=');
+        out.push_back(i+2<n?tab[c&63]:'=');
+    }
+    return out;
+}
+static void appendFloats(std::string& s, const float* p, size_t n) {
+    s.append((const char*)p,n*sizeof(float));
+}
+static std::string makeTexturedGLTF() {
+    const float pos[9]={0,0,0, 1,0,0, 0,0,1};
+    const float uv[6]={0,0, 1,0, 0,1};
+    const unsigned short idx[3]={0,1,2};
+    std::string buf;
+    appendFloats(buf,pos,9); appendFloats(buf,uv,6);
+    buf.append((const char*)idx,sizeof(idx));
+    std::ostringstream o;
+    o << "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      << "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":"
+      << "{\"POSITION\":0,\"TEXCOORD_0\":1},\"indices\":2,\"material\":0}]}],"
+      << "\"materials\":[{\"doubleSided\":true,\"pbrMetallicRoughness\":{"
+      << "\"baseColorFactor\":[0.5,1,1,1],\"baseColorTexture\":{\"index\":0}}}],"
+      << "\"textures\":[{\"source\":0}],\"images\":[{\"uri\":\"test_texture.png\"}],"
+      << "\"buffers\":[{\"byteLength\":" << buf.size() << ",\"uri\":\"data:application/octet-stream;base64,"
+      << texB64((const unsigned char*)buf.data(),buf.size()) << "\"}],"
+      << "\"bufferViews\":["
+      << "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+      << "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":24},"
+      << "{\"buffer\":0,\"byteOffset\":60,\"byteLength\":6}],"
+      << "\"accessors\":["
+      << "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,0,1]},"
+      << "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC2\"},"
+      << "{\"bufferView\":2,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}]}";
+    return o.str();
 }
 
 // 删临时文件也要走宽字符：CRT 的 std::remove 按 GBK 解释 UTF-8 路径，
@@ -548,6 +593,55 @@ int main() {
                && wrote.find("LWPOLYLINE")!=std::string::npos, "DXF 含 AC1015 与 LWPOLYLINE");
             removeFile(gout); removeFile(svgout); removeFile(dxfout);
         }
+    }
+
+    std::printf("\n[8] 贴图文件与 UV 链路（PNG / OBJ MTL / glTF baseColorTexture）\n");
+    {
+        MeshTexture tex; std::string err;
+        ok(loadTextureFile("test_texture.png",false,tex,&err)
+           && tex.width==64 && tex.height==64 && tex.rgba.size()==64*64*4,
+           "PNG 贴图解码为 64x64 RGBA8");
+        auto px=[&](int x,int y)->const unsigned char* { return &tex.rgba[(size_t)(y*tex.width+x)*4]; };
+        ok(tex.rgba.size()==64*64*4 && px(10,10)[0]>200 && px(10,10)[1]<100
+           && px(40,10)[1]>150 && px(10,40)[2]>150 && px(40,40)[0]>200 && px(40,40)[1]>150,
+           "贴图四色分区解码正确（红/绿/蓝/黄）");
+        ok(isTexturePath("a.PNG") && isTexturePath("b.jpeg") && !isTexturePath("c.obj"),
+           "图片扩展名与模型扩展名区分正确");
+
+        Mesh obj;
+        ok(loadOBJ("test_texture.obj",obj,&err) && obj.hasTextures() && obj.hasUV()
+           && obj.texId.size()==obj.pos.size() && obj.textures.size()==1,
+           "OBJ/MTL map_Kd 与 vt 同步解析");
+        ok(obj.uv.size()==6 && std::fabs(obj.uv[1].y-1.0f)<1e-5f
+           && std::fabs(obj.uv[2].x-1.0f)<1e-5f && obj.texId[0]==0
+           && obj.textures[0].flipY==false, "OBJ UV 与贴图索引有效，V 不翻转");
+
+        const char* gtf="selftest_tex.gltf";
+        { std::ofstream gf=saveMeshFile(gtf,std::ios::out); gf<<makeTexturedGLTF(); }
+        Mesh gm;
+        ok(loadMeshAuto(gtf,gm,&err) && gm.triCount()==1 && gm.hasTextures()
+           && gm.textures.size()==1, "glTF baseColorTexture / 外部图片 URI 加载成功");
+        ok(gm.textures.size()==1 && gm.textures[0].flipY, "glTF 贴图标记为翻转 V");
+        ok(gm.uv.size()==3 && std::fabs(gm.uv[0].x)<1e-5f
+           && std::fabs(gm.uv[1].x-1.0f)<1e-5f && gm.texId[0]==0,
+           "glTF TEXCOORD_0 正确映射到顶点");
+        ok(gm.col.size()==3 && std::fabs(gm.col[0].x-0.5f)<1e-4f
+           && std::fabs(gm.col[0].y-1.0f)<1e-4f, "baseColorFactor 作为贴图调制色");
+        removeFile(gtf);
+
+        Mesh merged; mergeMesh(merged,obj); mergeMesh(merged,obj);
+        ok(merged.textures.size()==1 && merged.texId.size()==merged.pos.size()
+           && merged.texId.back()==0, "合并网格贴图去重并正确重映射");
+        Mesh many;
+        for (int i=0;i<20;++i) mergeMesh(many,obj);
+        Mesh simp=simplifyMesh(many,12);
+        ok(simp.hasTextures() && simp.uv.size()==simp.pos.size()
+           && simp.texId.size()==simp.pos.size(), "简化后 UV / 贴图随网格保留");
+
+        ModelManager mm;
+        OpenReport rep=mm.openFiles({"test_model.obj","test_texture.png"});
+        ok(rep.loaded==1 && rep.textured==1 && mm.displayMesh().hasTextures(),
+           "独立图片与模型一起打开时作为贴图应用");
     }
 
     std::printf("\n===== 结果: %d 通过 / %d 失败 =====\n", gPass, gFail);

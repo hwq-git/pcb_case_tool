@@ -14,6 +14,7 @@ set(CORE_SOURCES
     mesh_io.cpp
     ply_off_io.cpp
     gltf_io.cpp
+    texture_io.cpp
     case_builder.cpp
     model_manager.cpp
     slicer.cpp
@@ -68,4 +69,6 @@ if(MSVC)
 else()
     target_compile_options(pcb_case PRIVATE -Wall -Wextra)
     target_compile_options(selftest PRIVATE -Wall -Wextra)
+    # 第三方 vendored stb_image 编译单元不跟随项目告警等级
+    set_source_files_properties(texture_io.cpp PROPERTIES COMPILE_FLAGS "-w")
 endif()

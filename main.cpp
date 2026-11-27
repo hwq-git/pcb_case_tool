@@ -6,7 +6,7 @@
 // 操作:
 //   左键拖拽 旋转 / 右键拖拽 平移 / 滚轮 缩放
 //   F5       重载配置并重建外壳（回到建模模式）
-//   O        打开 STL/OBJ/PLY/OFF/glTF/GLB（可多选）；也可拖放多个文件到窗口
+//   O        打开 STL/OBJ/PLY/OFF/glTF/GLB 与贴图图片（可多选）；也可拖放多个文件到窗口
 //   [ ]      多文件查看时切换上一个 / 下一个；A 显示全部
 //   S / E    快速导出 STL / OBJ（查看模式导出未简化的导入模型）
 //   Shift+S / Shift+E  分件导出底盒 + 顶盖
@@ -22,6 +22,7 @@
 #include "math3d.h"
 #include "mesh.h"
 #include "mesh_io.h"
+#include "texture_io.h"
 #include "model_manager.h"
 #include "case_builder.h"
 #include "hud.h"
@@ -34,6 +35,7 @@
 #include <cmath>
 #include <cctype>
 #include <algorithm>
+#include <numeric>
 #include <utility>
 #include <string>
 #include <vector>
@@ -52,16 +54,19 @@ static const char* OBJ_VS = R"glsl(
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNor;
 layout(location=2) in vec3 aCol;
+layout(location=3) in vec2 aUV;
 uniform mat4 uVP;
 uniform mat4 uModel;
 out vec3 vNor;
 out vec3 vWorld;
 out vec3 vCol;
+out vec2 vUV;
 void main() {
     vNor = mat3(uModel) * aNor;
     vec4 wp = uModel * vec4(aPos, 1.0);
     vWorld = wp.xyz;
     vCol = aCol;
+    vUV = aUV;
     gl_Position = uVP * wp;
 }
 )glsl";
@@ -71,13 +76,21 @@ static const char* OBJ_FS = R"glsl(
 in vec3 vNor;
 in vec3 vWorld;
 in vec3 vCol;
+in vec2 vUV;
 uniform vec3 uColor;
 uniform vec3 uCamPos;
 uniform float uOpacity;
 uniform int uUseVertexColor;
+uniform int uUseTexture;
+uniform float uTexFlip;
+uniform sampler2D uTex;
 out vec4 FragColor;
 void main() {
     vec3 base = (uUseVertexColor == 1) ? vCol : uColor;
+    if (uUseTexture == 1) {
+        vec2 uv = vec2(vUV.x, mix(vUV.y, 1.0 - vUV.y, uTexFlip));
+        base *= texture(uTex, uv).rgb;
+    }
     vec3 N = normalize(vNor);
     vec3 L = normalize(vec3(0.5, 0.9, 0.35));
     vec3 V = normalize(uCamPos - vWorld);
@@ -115,6 +128,8 @@ static GLuint makeProgram(const char* vs, const char* fs) {
 }
 
 // ---------------- 可渲染对象 ----------------
+struct DrawGroup { size_t start=0, count=0; int tex=-1; bool flipY=false; };
+
 struct DrawObj {
     GLuint vao=0, vbo=0, ebo=0;
     size_t count=0;
@@ -123,30 +138,86 @@ struct DrawObj {
     bool visible=true;
     bool wireframe=false;
     std::string name;
+    std::vector<GLuint> textures;   // 与 Mesh::textures 一一对应
+    std::vector<DrawGroup> groups;  // 按贴图分组的索引区间，空表示整块无贴图
+    bool hasTexture() const {
+        for (size_t i=0;i<groups.size();++i) if (groups[i].tex>=0) return true;
+        return false;
+    }
 };
+
+static GLuint makeTextureGL(const MeshTexture& t) {
+    if (t.width<=0 || t.height<=0 || t.rgba.size()<(size_t)t.width*t.height*4) return 0;
+    GLuint id=0;
+    glGenTextures(1,&id);
+    glBindTexture(GL_TEXTURE_2D,id);
+    glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,t.width,t.height,0,GL_RGBA,GL_UNSIGNED_BYTE,t.rgba.data());
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_REPEAT);
+    glBindTexture(GL_TEXTURE_2D,0);
+    return id;
+}
 
 static void uploadMesh(DrawObj& d, const Mesh& m, Vec3 color) {
     if (d.vao) { glDeleteVertexArrays(1,&d.vao); glDeleteBuffers(1,&d.vbo); glDeleteBuffers(1,&d.ebo); }
-    d.vao=d.vbo=d.ebo=0; d.count=0; d.color=color; d.hasColor=m.hasColors();
+    for (size_t i=0;i<d.textures.size();++i) if (d.textures[i]) glDeleteTextures(1,&d.textures[i]);
+    d.textures.clear(); d.groups.clear();
+    d.vao=d.vbo=d.ebo=0; d.count=0; d.hasColor=m.hasColors();
+    // 贴图由 vCol × texel 得到；有贴图时用白色，避免再叠加配置色导致偏色
+    d.color=m.hasTextures()?Vec3(1,1,1):color;
     if (m.pos.empty()) return;
     std::vector<float> data;
-    data.reserve(m.pos.size()*9);
+    data.reserve(m.pos.size()*11);
     for (size_t i=0;i<m.pos.size();++i) {
         data.push_back(m.pos[i].x); data.push_back(m.pos[i].y); data.push_back(m.pos[i].z);
         data.push_back(m.nor[i].x); data.push_back(m.nor[i].y); data.push_back(m.nor[i].z);
         Vec3 c=d.hasColor ? m.col[i] : Vec3(1,1,1);
         data.push_back(c.x);    data.push_back(c.y);    data.push_back(c.z);
+        Vec2 uv=(m.hasUV() && !m.uv.empty()) ? m.uv[i] : Vec2(0,0);
+        data.push_back(uv.x);   data.push_back(uv.y);
+    }
+    // 索引按贴图分组重排，一次 draw call 只绑定一张纹理
+    std::vector<uint32_t> idx(m.idx);
+    if (m.hasTextures()) {
+        std::iota(idx.begin(),idx.end(),(uint32_t)0);
+        std::stable_sort(idx.begin(),idx.end(),[&](uint32_t a,uint32_t b){
+            int ta=m.texId[a], tb=m.texId[b];
+            if (ta<0 || ta>=(int)m.textures.size()) ta=-1;
+            if (tb<0 || tb>=(int)m.textures.size()) tb=-1;
+            return ta<tb;
+        });
+    }
+    for (size_t i=0;i<m.textures.size();++i) d.textures.push_back(makeTextureGL(m.textures[i]));
+    for (size_t i=0;i<idx.size();) {
+        int id=m.hasTextures()?m.texId[idx[i]]:-1;
+        if (id<0 || id>=(int)m.textures.size()) id=-1;
+        size_t j=i+1;
+        while (j<idx.size()) {
+            int id2=m.hasTextures()?m.texId[idx[j]]:-1;
+            if (id2<0 || id2>=(int)m.textures.size()) id2=-1;
+            if (id2!=id) break;
+            ++j;
+        }
+        DrawGroup g; g.start=i; g.count=j-i; g.tex=(id>=0 && d.textures[id])?id:-1;
+        if (id>=0) g.flipY=m.textures[id].flipY;
+        d.groups.push_back(g);
+        i=j;
     }
     glGenVertexArrays(1,&d.vao); glGenBuffers(1,&d.vbo); glGenBuffers(1,&d.ebo);
     glBindVertexArray(d.vao);
     glBindBuffer(GL_ARRAY_BUFFER,d.vbo);
     glBufferData(GL_ARRAY_BUFFER,data.size()*sizeof(float),data.data(),GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,36,(void*)0);
-    glEnableVertexAttribArray(1); glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,36,(void*)12);
-    glEnableVertexAttribArray(2); glVertexAttribPointer(2,3,GL_FLOAT,GL_FALSE,36,(void*)24);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,44,(void*)0);
+    glEnableVertexAttribArray(1); glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,44,(void*)12);
+    glEnableVertexAttribArray(2); glVertexAttribPointer(2,3,GL_FLOAT,GL_FALSE,44,(void*)24);
+    glEnableVertexAttribArray(3); glVertexAttribPointer(3,2,GL_FLOAT,GL_FALSE,44,(void*)36);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,d.ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER,m.idx.size()*sizeof(uint32_t),m.idx.data(),GL_STATIC_DRAW);
-    d.count=m.idx.size();
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER,idx.size()*sizeof(uint32_t),idx.data(),GL_STATIC_DRAW);
+    d.count=idx.size();
     glBindVertexArray(0);
 }
 
@@ -313,6 +384,7 @@ static void openModelFiles(const std::vector<std::string>& paths) {
                   + std::to_string(report.origTris)+" → "+std::to_string(report.shownTris)+" 三角形";
     if (report.simplified>0) msg += "（"+std::to_string(report.simplified)+" 个已简化显示，导出仍用原始网格）";
     if (report.colored>0) msg += "；"+std::to_string(report.colored)+" 个含颜色（按 C 切换）";
+    if (report.textured>0) msg += "；"+std::to_string(report.textured)+" 个含贴图";
     if (report.failed>0) msg += "；"+std::to_string(report.failed)+" 个失败";
     setStatus(msg,MsgKind::Ok);
 }
@@ -485,8 +557,8 @@ static void help() {
         "\n===== PCB Case Tool =====\n"
         " 左键拖拽 旋转 / 右键拖拽 平移 / 滚轮 缩放\n"
         " F5       重载配置并重建外壳\n"
-        " O        打开 STL/OBJ/PLY/OFF/glTF/GLB（可多选）\n"
-        " 拖放     打开一个或多个 3D 模型\n"
+        " O        打开 STL/OBJ/PLY/OFF/glTF/GLB 与贴图图片（可多选）\n"
+        " 拖放     打开一个或多个 3D 模型（可搭配图片作贴图）\n"
         " [ ]      切换上一个/下一个模型    A 显示全部\n"
         " S / E    快速导出 STL / OBJ\n"
         " Shift+S / Shift+E  分件导出底盒+顶盖\n"
@@ -598,6 +670,9 @@ int main(int argc, char** argv) {
     GLint uColor=glGetUniformLocation(prog,"uColor");
     GLint uCamPos=glGetUniformLocation(prog,"uCamPos");
     GLint uUseVertexColor=glGetUniformLocation(prog,"uUseVertexColor");
+    GLint uUseTexture=glGetUniformLocation(prog,"uUseTexture");
+    GLint uTexFlip=glGetUniformLocation(prog,"uTexFlip");
+    GLint uTex=glGetUniformLocation(prog,"uTex");
 
     if (!gHud.init()) std::fprintf(stderr,"[警告] 窗口内状态栏初始化失败，信息仍会输出到控制台\n");
     // ImGui 可选面板：初始化失败也不影响 ini + 快捷键方案
@@ -610,7 +685,8 @@ int main(int argc, char** argv) {
         std::string a=argv[i];
         std::string ext=lowerExt(a);
         if (ext=="ini") gConfigPath=a;
-        else if (std::find(modelExts.begin(),modelExts.end(),ext)!=modelExts.end())
+        else if (std::find(modelExts.begin(),modelExts.end(),ext)!=modelExts.end()
+                 || isTexturePath(a))
             gPendingModels.push_back(a);
     }
     rebuildCase();
@@ -669,10 +745,12 @@ int main(int argc, char** argv) {
         glUniformMatrix4fv(uVP,1,GL_FALSE,(float*)&vp.m);
         glUniformMatrix4fv(uModel,1,GL_FALSE,(float*)&identity.m);
         glUniform3f(uCamPos,cam.x,cam.y,cam.z);
+        glUniform1i(uTex,0);   // sampler2D 使用纹理单元 0
 
         if (gWireframe) glPolygonMode(GL_FRONT_AND_BACK,GL_LINE);
         if (gShowGrid && !gWireframe) {
             glUniform1i(uUseVertexColor,0);
+            glUniform1i(uUseTexture,0);
             glUniform3f(uColor,gCfg.gridColor.x,gCfg.gridColor.y,gCfg.gridColor.z);
             glBindVertexArray(gGridObj.vao);
             glDrawArrays(GL_LINES,0,(GLsizei)gGridObj.count);
@@ -682,7 +760,24 @@ int main(int argc, char** argv) {
             glUniform1i(uUseVertexColor,(gUseVertexColor && d.hasColor)?1:0);
             glUniform3f(uColor,d.color.x,d.color.y,d.color.z);
             glBindVertexArray(d.vao);
-            glDrawElements(GL_TRIANGLES,(GLsizei)d.count,GL_UNSIGNED_INT,nullptr);
+            if (d.groups.empty()) {
+                glUniform1i(uUseTexture,0);
+                glDrawElements(GL_TRIANGLES,(GLsizei)d.count,GL_UNSIGNED_INT,nullptr);
+                return;
+            }
+            for (size_t i=0;i<d.groups.size();++i) {
+                const DrawGroup& g=d.groups[i];
+                if (!g.count) continue;
+                int tex=g.tex;
+                glUniform1i(uUseTexture,(tex>=0 && tex<(int)d.textures.size())?1:0);
+                if (tex>=0) {
+                    glActiveTexture(GL_TEXTURE0);
+                    glBindTexture(GL_TEXTURE_2D,d.textures[tex]);
+                    glUniform1f(uTexFlip,g.flipY?1.0f:0.0f);
+                }
+                glDrawElements(GL_TRIANGLES,(GLsizei)g.count,GL_UNSIGNED_INT,
+                               (const void*)(g.start*sizeof(uint32_t)));
+            }
         };
         if (gUserLoaded) {
             drawObj(gUserObj);          // 查看模式：只显示导入模型，不与外壳叠加
@@ -697,6 +792,7 @@ int main(int argc, char** argv) {
             auto drawSliceLines=[&](DrawObj& d) {
                 if (d.count == 0) return;
                 glUniform1i(uUseVertexColor, 0);
+                glUniform1i(uUseTexture, 0);
                 glUniform3f(uColor, d.color.x, d.color.y, d.color.z);
                 glBindVertexArray(d.vao);
                 glDrawArrays(GL_LINES, 0, (GLsizei)d.count);

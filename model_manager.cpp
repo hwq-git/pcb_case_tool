@@ -1,5 +1,6 @@
 #include "model_manager.h"
 #include "mesh_io.h"
+#include "texture_io.h"
 
 #include <algorithm>
 #include <cctype>
@@ -28,9 +29,16 @@ void ModelManager::refreshDisplay() {
 
 OpenReport ModelManager::openFiles(const std::vector<std::string>& paths) {
     OpenReport report;
-    std::vector<LoadedModel> loaded;
+    // 图片文件不按模型解析：与模型一起打开时作为显式贴图（1 张 → 全部模型，
+    // 多张 → 按传入顺序对应模型，不足时循环复用）。
+    std::vector<std::string> modelPaths, texPaths;
     for (size_t i=0;i<paths.size();++i) {
-        const std::string& path=paths[i];
+        if (isTexturePath(paths[i])) texPaths.push_back(paths[i]);
+        else modelPaths.push_back(paths[i]);
+    }
+    std::vector<LoadedModel> loaded;
+    for (size_t i=0;i<modelPaths.size();++i) {
+        const std::string& path=modelPaths[i];
         Mesh m; std::string err;
         if (!loadMeshAuto(path,m,&err)) {
             ++report.failed;
@@ -56,7 +64,11 @@ OpenReport ModelManager::openFiles(const std::vector<std::string>& paths) {
         report.shownTris+=lm.display.triCount();
         loaded.push_back(std::move(lm));
     }
-    if (loaded.empty()) return report;
+    if (loaded.empty()) {
+        if (!texPaths.empty())
+            report.errors.push_back("贴图需与 3D 模型一起打开: "+baseName(texPaths[0]));
+        return report;
+    }
 
     // 多文件沿 X 并排：display 与 full 施加相同位移，导出位置与显示一致
     if (loaded.size()>1) {
@@ -75,6 +87,24 @@ OpenReport ModelManager::openFiles(const std::vector<std::string>& paths) {
             cursor+=(hi.x-lo.x)+gap;
         }
     }
+    // 随模型传入的图片作为显式贴图：1 张覆盖全部模型，多张按顺序对应。
+    if (!texPaths.empty()) {
+        for (size_t t=0;t<texPaths.size();++t) {
+            MeshTexture tex; std::string texErr;
+            if (!loadTextureFile(texPaths[t],false,tex,&texErr)) {
+                report.errors.push_back("贴图加载失败: "+baseName(texPaths[t])+" - "+texErr);
+                continue;
+            }
+            for (size_t i=0;i<loaded.size();++i) {
+                if (texPaths.size()>1 && i!=t%loaded.size()) continue;
+                applyTextureToMesh(loaded[i].display,tex);
+                if (loaded[i].simplified) applyTextureToMesh(loaded[i].full,tex);
+            }
+        }
+    }
+    for (size_t i=0;i<loaded.size();++i)
+        if (loaded[i].display.hasTextures()) ++report.textured;
+
     mModels=std::move(loaded);
     mActive=-1;
     refreshDisplay();

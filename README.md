@@ -1,13 +1,13 @@
 # PCB Case Tool
 
 一个轻量级 3D 工具：**查看 3D 文件** + **参数化建模并导出用于 3D 打印**。
-查看/导出支持 **STL / OBJ / PLY / OFF / glTF(.gltf) / GLB** 六种格式。
+查看/导出支持 **STL / OBJ / PLY / OFF / glTF(.gltf) / GLB** 六种格式；查看时可显示 glTF 与 OBJ+MTL 的**基础色贴图**，也可把图片文件与模型一起打开作为贴图。
 内置 5 种形状预设：矩形 PCB 外壳、球体、椭球体、键盘按钮、带开孔平板（笔记本 A/B/C/D 面）。
 
 - 窗口内自带状态栏与消息历史，不开控制台也能看到加载结果、报错和导出结果（按 **H** 看窗口内帮助）。
 - 侧壁与平板支持**矩形 / 圆形 / 椭圆 / 任意多边形**开孔，不依赖 CSG 库。
 - 支持多文件拖放并排查看、单个/全部切换、整体或分件导出、另存为自定义文件名。
-- **颜色渲染**：OBJ 顶点色（`v x y z r g b`）与 MTL `Kd` 材质色可直接显示；外壳/板子/模型/网格颜色也能在 ini 里配置，按 **C** 一键切换。
+- **颜色渲染 / 贴图**：OBJ 顶点色（`v x y z r g b`）与 MTL `Kd` 材质色可直接显示；glTF `baseColorTexture`、OBJ+MTL `map_Kd` 与随模型打开的图片文件会显示为基础色贴图；外壳/板子/模型/网格颜色也能在 ini 里配置，按 **C** 一键切换顶点色（贴图仍保留）。
 
 - **ImGui 参数面板（可选）**：按 **I** 打开，直接改外壳尺寸/形状/颜色并「应用并重建」；`config.ini` + 快捷键方案**始终保留**，编译时可用 `-DPCB_ENABLE_IMGUI=OFF` 关闭。
 - **3D 打印切片**：按 **L** 切出层轮廓并在 3D 视图叠加预览（橙色当前层 / 蓝色相邻层），`,` / `.` 翻层；**P** 导出 FDM 可用的 G-code（外轮廓 + 光栅填充 + 顶底实心 + 挤出量计算），**Shift+P** / **Ctrl+Shift+P** 导出 SVG / DXF 叠层轮廓。切片用**未简化的原始网格**，模型 Y 轴映射为打印机 Z 轴。
@@ -17,7 +17,7 @@
 ## 快速开始
 
 ```bash
-# 编译（会自动跑一遍 142 项无头回归自检）
+# 编译（会自动跑一遍 157 项无头回归自检）
 ./build_mingw.sh
 
 # 运行（llvmpipe 软件渲染，必须走这个脚本）
@@ -44,8 +44,8 @@ cmake --build build_noimgui -j4
 |---|---|
 | 左键拖拽 / 右键拖拽 / 滚轮 | 旋转 / 平移 / 缩放 |
 | **F5** | 重载配置并重建外壳（同时回到建模模式） |
-| **O** | 打开文件对话框（可多选 6 种格式） |
-| **拖放文件** | 把一个或多个 3D 模型拖进窗口，多个模型自动并排 |
+| **O** | 打开文件对话框（可多选 6 种模型格式与图片；图片作为贴图） |
+| **拖放文件** | 把一个或多个 3D 模型（可搭配图片）拖进窗口，多个模型自动并排 |
 | **[** / **]** | 多文件查看时切换上一个 / 下一个模型 |
 | **A** | 显示全部已加载模型 |
 | **S** / **E** | 快速导出 STL / OBJ；查看模式下导出**未简化的导入模型** |
@@ -176,7 +176,7 @@ grid_color    = #3F3F52      # 地面网格
 | GLB | glTF 2.0 二进制容器 | 完整 GLB 容器 | 同上，文件更小 |
 
 `demo_model.ply/.off/.glb/.gltf` 是同一钻石模型的四份演示文件，可直接拖放或用 `python gui_capture.py gui_shots_new formats` 实拍。
-glTF 读取是实用子集：只处理三角形列表（mode=4），不支持贴图 / 法线贴图 / 骨骼动画 / 多场景选择。
+glTF 读取是实用子集：只处理三角形列表（mode=4），显示基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景选择。
 
 ## 预览
 
@@ -196,7 +196,7 @@ glTF 读取是实用子集：只处理三角形列表（mode=4），不支持贴
 ## 回归自检与实拍
 
 ```bash
-./build/selftest.exe              # 121 项：配置、绕序、开孔射线、6 种格式回读、颜色链路、模型管理模块
+./build/selftest.exe              # 157 项：配置、绕序、开孔、6 格式回读、颜色、切片、蒙皮、贴图
 python gui_capture.py gui_shots   # 启动窗口、模拟按键/多文件拖放/另存为，逐场景截 PNG
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板开关 + 四种新格式并排加载
 ```
@@ -209,11 +209,11 @@ python gui_capture.py gui_shots_new imgui formats  # ImGui 面板开关 + 四种
 - 轮廓按竖直线截面取外包区间，适合凸轮廓；凹多边形会被填平凹陷处。
 - 分段墙在相邻段之间仍有少量共面/内部重叠面，介意就用 Meshmixer / Netfabb 修复。
 - 开孔超出墙面范围会自动裁剪；`keycap` 仍是四棱台，无圆角、无碗形顶面。
-- 查看器**不编辑导入的网格**：无选择、无变换、无网格修复、无测量；渲染是单方向光 Blinn-Phong，支持顶点色 / MTL `Kd`，但**不支持贴图、法线贴图、镜面反射贴图等完整 MTL 材质**。
+- 查看器**不编辑导入的网格**：无选择、无变换、无网格修复、无测量；渲染是单方向光 Blinn-Phong，支持顶点色 / MTL `Kd` / 基础色贴图，但**不支持法线贴图、镜面反射贴图等完整 MTL 材质**。
 - 颜色按顶点存储：多模型合并时缺色的一方补白；大网格简化后颜色按三角形取均值。STL 不携带颜色。
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅。
 - **GUI 参数面板已可选提供**（按 I），改 ini + F5 仍是默认、始终可用的工作流；面板不会写回 ini。
-- glTF 读取是实用子集：不支持贴图 / 法线贴图 / 骨骼动画 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）。
+- glTF 读取是实用子集：只显示基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）。
 
 ## 文件结构
 
@@ -228,11 +228,13 @@ ui_panel.h/cpp        ImGui 参数面板（可关闭，关闭后为 no-op）
 third_party/imgui/    vendored ImGui v1.90.9（MIT，GLFW + OpenGL3 后端）
 hud.h/cpp             窗口内状态栏 / 消息历史 / 帮助面板（GDI 文字纹理）
 file_dialog.h/cpp     Windows 原生打开 / 另存为对话框（UTF-8 路径）
-mesh.h/cpp            网格结构、几何图元、STL/OBJ 读写、简化
+mesh.h/cpp            网格结构（含 UV/贴图）、几何图元、STL/OBJ 读写、简化
+texture_io.h/cpp      图片解码（vendored stb_image）与独立贴图应用
+third_party/stb/      vendored stb_image v2.34（public domain）
 case_builder.h/cpp    配置解析、轮廓开孔、五种形状、分件生成
 slicer.h/cpp          3D 切片引擎：三角-平面求交、轮廓缝合、外壳偏移、填充、G-code/SVG/DXF
 math3d.h              Vec3 / Mat4（复用自黑洞项目）
-selftest.cpp          142 项无头回归自检（纳入构建，含 21 项切片专项）
+selftest.cpp          157 项无头回归自检（纳入构建，含切片/蒙皮/贴图专项）
 gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL）
 demo_model.*          同一模型的 PLY / OFF / glTF / GLB 四份演示文件
 config*.ini           默认配置与各种示例

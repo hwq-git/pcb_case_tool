@@ -9,6 +9,14 @@
 std::ifstream openMeshFile(const std::string& path, std::ios_base::openmode mode);
 std::ofstream saveMeshFile(const std::string& path, std::ios_base::openmode mode);
 
+// 解码后的贴图（RGBA8）。与图形 API 无关，可无头加载/自检。
+struct MeshTexture {
+    std::string name;
+    std::vector<unsigned char> rgba;
+    int width=0, height=0;
+    bool flipY=false;      // glTF 纹理坐标原点在左上，采样时需翻转 V
+};
+
 // 索引网格：顶点/法线数组 + 三角形索引
 struct Mesh {
     std::vector<Vec3> pos;
@@ -16,12 +24,21 @@ struct Mesh {
     // 可选逐顶点颜色（0..1）。为空表示整件用统一颜色；
     // 非空时长度必须与 pos 一致，由 OBJ 顶点色 / MTL 材质色或导出回读填充。
     std::vector<Vec3> col;
+    // 可选逐顶点 UV 与贴图索引。texId[i] 指向 textures，-1 表示该顶点不用贴图。
+    // 三者（pos/uv/texId）长度一致时才参与渲染；textures 可跨 primitive / 模型合并。
+    std::vector<Vec2> uv;
+    std::vector<int> texId;
+    std::vector<MeshTexture> textures;
     std::vector<uint32_t> idx;
     std::string name;
 
-    void clear() { pos.clear(); nor.clear(); col.clear(); idx.clear(); name.clear(); }
+    void clear() { pos.clear(); nor.clear(); col.clear(); uv.clear(); texId.clear();
+                   textures.clear(); idx.clear(); name.clear(); }
     size_t triCount() const { return idx.size()/3; }
     bool hasColors() const { return !col.empty() && col.size()==pos.size(); }
+    bool hasUV() const { return !uv.empty() && uv.size()==pos.size(); }
+    bool hasTextures() const { return !textures.empty() && !texId.empty()
+                               && texId.size()==pos.size(); }
 
     void computeNormals();
     // 轴对齐盒子（24 顶点 / 36 索引，每面独立法线）

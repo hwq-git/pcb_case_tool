@@ -52,12 +52,14 @@ static void addFilter(std::string& s, const char* label, const char* pattern) {
 
 std::string loadFilterText() {
     std::string s;
-    addFilter(s,"3D 模型 (*.stl;*.obj;*.ply;*.off;*.glb;*.gltf)","*.stl;*.obj;*.ply;*.off;*.glb;*.gltf");
+    addFilter(s,"3D 模型与贴图 (*.stl;*.obj;*.ply;*.off;*.glb;*.gltf;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif)",
+              "*.stl;*.obj;*.ply;*.off;*.glb;*.gltf;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif");
     addFilter(s,"STL 文件 (*.stl)","*.stl");
     addFilter(s,"OBJ 文件 (*.obj)","*.obj");
     addFilter(s,"PLY 文件 (*.ply)","*.ply");
     addFilter(s,"OFF 文件 (*.off)","*.off");
     addFilter(s,"glTF / GLB (*.gltf;*.glb)","*.gltf;*.glb");
+    addFilter(s,"贴图文件 (*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif)","*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif");
     addFilter(s,"所有文件 (*.*)","*.*");
     s.push_back('\0');
     return s;

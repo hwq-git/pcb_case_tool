@@ -8,7 +8,7 @@
 ## 一、快速开始
 
 ```bash
-# 首次编译（已编译过可跳过）；会自动跑一遍 142 项无头回归自检
+# 首次编译（已编译过可跳过）；会自动跑一遍 157 项无头回归自检
 ./build_mingw.sh
 
 # 打开某个示例
@@ -235,7 +235,7 @@ grid_color    = #3F3F52
 
 - 演示：`test_color_model.obj` + `test_color_model.mtl`（MTL 材质色）、`test_vertex_color.obj`（顶点色）。
 - 导出 OBJ 时颜色写成 `v x y z r g b`，本工具回读无损；STL 不保存颜色。
-- 不支持贴图 / 法线贴图等完整 MTL 材质；大网格简化后颜色按三角形取均值。
+- 支持 MTL `map_Kd` 与 glTF 基础色贴图；不支持法线贴图等完整 MTL 材质；大网格简化后颜色按三角形取均值。
 
 ---
 
@@ -337,7 +337,7 @@ slice_center_xy    = 1       # G-code 中把模型 XY 中心移到 (0,0)
 面板只把参数应用到当前内存，不会写回 ini。要固化就手动把数值填回 `config.ini`；想放弃面板改动，点「从 ini 重载」或按 F5。编译时加 `-DPCB_ENABLE_IMGUI=OFF` 可完全去掉面板，快捷键和 ini 方案不受影响。
 
 **Q：PLY / OFF / glTF / GLB 都能读些什么？**
-PLY 支持 ASCII 与 binary_little_endian；OFF 支持 OFF/COFF/NOFF；glTF 2.0 支持 `.gltf`（内嵌 base64 或同目录 `.bin`）与 `.glb`，读取 POSITION/NORMAL/COLOR_0、索引和节点变换；导出侧六种格式全支持。glTF 不读贴图/骨骼/多场景，PLY 导出为 ASCII。`demo_model.*` 是同一模型的四份演示文件。
+PLY 支持 ASCII 与 binary_little_endian；OFF 支持 OFF/COFF/NOFF；glTF 2.0 支持 `.gltf`（内嵌 base64 或同目录 `.bin`）与 `.glb`，读取 POSITION/NORMAL/COLOR_0、TEXCOORD_0、索引、节点变换与 CPU 蒙皮静止姿态；导出侧六种格式全支持。查看时显示 glTF 基础色贴图（外部图片 / data URI / GLB 内嵌）、OBJ+MTL `map_Kd`；也可把图片和模型一起选中/拖入，图片作为显式贴图。法线贴图、骨骼动画、多场景与 PLY 贴图导出不支持。PLY 导出为 ASCII。`demo_model.*` 是同一模型的四份演示文件，`test_texture.obj/.mtl/.png` 是贴图演示。
 
 **Q：按 L 后状态栏显示「切片 n/N 层」，但看不到轮廓线？**
 首次切片默认落在中间层，轮廓是贴着模型表面的细线（当前层橙色 / 相邻层蓝色），转个视角看模型侧面腰部更容易发现。按 `,` / `.` 翻层能看到轮廓上下移动。若确实没有，检查底部消息栏有没有「切片层轮廓预览: 开」——没有的话再按一次 L。

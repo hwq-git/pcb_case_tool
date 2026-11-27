@@ -1,6 +1,7 @@
 // glTF 2.0 / GLB 读写（内嵌极简 JSON 解析，无第三方依赖）
 #include "mesh_formats.h"
 #include "math3d.h"
+#include "texture_io.h"
 
 #include <algorithm>
 #include <cctype>
@@ -239,6 +240,24 @@ static bool readIndexAccessor(const JV& root, const std::vector<unsigned char>& 
         out[i]=(uint32_t)compFloat(bin.data()+ai.base+i*ai.stride,ct,false);
     return true;
 }
+// 读取 TEXCOORD_n（VEC2），供基础色贴图采样
+static bool readVec2Accessor(const JV& root, const std::vector<unsigned char>& bin,
+                             int idx, std::vector<Vec2>& out, bool normalize, std::string* err) {
+    AccessorInfo ai;
+    if (!accessorInfo(root,idx,ai,err)) return false;
+    if (ai.ncomp!=2) { if(err) *err="glTF TEXCOORD 必须是 VEC2"; return false; }
+    if (ai.base+ai.stride*(ai.count-1)+2*ai.comp>bin.size()) {
+        if(err) *err="glTF UV 数据越界";
+        return false;
+    }
+    int ct=root.get("accessors").arr[idx].get("componentType").asInt(5126);
+    out.resize(ai.count);
+    for (size_t i=0;i<ai.count;++i) {
+        const unsigned char* p=bin.data()+ai.base+i*ai.stride;
+        out[i]=Vec2(compFloat(p,ct,normalize),compFloat(p+ai.comp,ct,normalize));
+    }
+    return true;
+}
 // 读取 VEC4 属性（JOINTS_0 / WEIGHTS_0），输出按 4 个分量展平
 static bool readVec4Accessor(const JV& root, const std::vector<unsigned char>& bin,
                              int idx, std::vector<float>& out, bool normalize, std::string* err) {
@@ -349,9 +368,86 @@ static Mat4 nodeMatrix(const JV& node) {
     return Mat4::translate(tx,ty,tz)*R*Mat4::scale(sx,sy,sz);
 }
 
+// ---------- 贴图 ----------
+struct GltfMaterial {
+    int baseTex=-1;                 // 对应 images 下标，-1 表示无基础色贴图
+    Vec3 factor;                    // baseColorFactor，作为贴图调制色
+    GltfMaterial() : factor(1,1,1) {}
+};
+struct GltfTextureInfo {
+    std::vector<MeshTexture> images;  // 下标与 glTF images 一致，解码失败的为空
+    std::vector<GltfMaterial> mats;   // 下标与 glTF materials 一致
+};
+
+static std::string dirOf(const std::string& path) {
+    size_t slash=path.find_last_of("\\/");
+    return slash==std::string::npos?"":path.substr(0,slash+1);
+}
+
+// 取 image 的原始字节：外部 uri / data URI / GLB bufferView
+static bool gltfImageBytes(const JV& root, const std::vector<unsigned char>& bin,
+                           const std::string& modelPath, const JV& img,
+                           std::vector<unsigned char>& bytes, std::string& name) {
+    std::string uri=img.get("uri").asStr();
+    if (!uri.empty()) {
+        name=uri;
+        if (uri.compare(0,5,"data:")==0) {
+            size_t comma=uri.find(',');
+            if (comma==std::string::npos || uri.substr(5,comma-5).find("base64")==std::string::npos)
+                return false;
+            return b64decode(uri.substr(comma+1),bytes);
+        }
+        return readAll(dirOf(modelPath)+uri,bytes,nullptr);
+    }
+    int bv=img.get("bufferView").asInt(-1);
+    const std::vector<JV>& views=root.get("bufferViews").arr;
+    if (bv<0 || (size_t)bv>=views.size()) return false;
+    size_t off=(size_t)std::max(0,views[bv].get("byteOffset").asInt(0));
+    size_t len=(size_t)std::max(0,views[bv].get("byteLength").asInt(0));
+    if (!len || off+len>bin.size()) return false;
+    bytes.assign(bin.begin()+off,bin.begin()+off+len);
+    name=img.get("name").asStr();
+    if (name.empty()) { char buf[32]; std::snprintf(buf,sizeof(buf),"image%d",bv); name=buf; }
+    return true;
+}
+
+static int gltfTextureImage(const JV& root, int texIdx) {
+    const std::vector<JV>& texs=root.get("textures").arr;
+    if (texIdx<0 || (size_t)texIdx>=texs.size()) return -1;
+    return texs[texIdx].get("source").asInt(-1);
+}
+
+static GltfTextureInfo buildGltfTextureInfo(const JV& root, const std::vector<unsigned char>& bin,
+                                            const std::string& modelPath) {
+    GltfTextureInfo info;
+    const std::vector<JV>& imgs=root.get("images").arr;
+    info.images.resize(imgs.size());
+    for (size_t i=0;i<imgs.size();++i) {
+        std::vector<unsigned char> bytes; std::string name;
+        if (!gltfImageBytes(root,bin,modelPath,imgs[i],bytes,name)) continue;
+        std::string err;
+        if (!decodeImageBytes(bytes,name,true,info.images[i],&err))
+            std::fprintf(stderr,"[glTF 贴图] image %zu: %s\n",i,err.c_str());
+    }
+    const std::vector<JV>& mats=root.get("materials").arr;
+    info.mats.resize(mats.size());
+    for (size_t i=0;i<mats.size();++i) {
+        const JV& pbr=mats[i].get("pbrMetallicRoughness");
+        int ti=pbr.get("baseColorTexture").get("index").asInt(-1);
+        int image=gltfTextureImage(root,ti);
+        if (image>=0 && (size_t)image<info.images.size() && !info.images[image].rgba.empty())
+            info.mats[i].baseTex=image;
+        const std::vector<JV>& bc=pbr.get("baseColorFactor").arr;
+        if (bc.size()>=3)
+            info.mats[i].factor=Vec3((float)bc[0].asDouble(),(float)bc[1].asDouble(),(float)bc[2].asDouble());
+    }
+    return info;
+}
+
 static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>& bin,
                                int meshIdx, const Mat4& transform,
                                const std::vector<SkinData>* skins, int skinIdx,
+                               const GltfTextureInfo* texInfo,
                                Mesh& out, std::string* err) {
     const JV& meshes=root.get("meshes");
     if (meshIdx<0||(size_t)meshIdx>=meshes.arr.size()) return;
@@ -377,20 +473,21 @@ static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>&
             ids.resize(pos.size());
             for (size_t k=0;k<ids.size();++k) ids[k]=(uint32_t)k;
         }
-        // 没有顶点色时用材质 baseColorFactor 上色
-        if (!hasCol) {
-            int matIdx=prim.get("material").asInt(-1);
-            const JV& mats=root.get("materials");
-            if (matIdx>=0 && (size_t)matIdx<mats.arr.size()) {
-                const JV& bc=mats.arr[matIdx].get("pbrMetallicRoughness").get("baseColorFactor");
-                if (bc.arr.size()>=3) {
-                    col.assign(pos.size(),Vec3((float)bc.arr[0].asDouble(),
-                                               (float)bc.arr[1].asDouble(),
-                                               (float)bc.arr[2].asDouble()));
-                    hasCol=true;
-                }
-            }
-        }
+        // 材质基础色：有贴图时作为调制色，无贴图时作为整片颜色。
+        int matIdx=prim.get("material").asInt(-1);
+        Vec3 baseFactor(1,1,1);
+        if (texInfo && matIdx>=0 && (size_t)matIdx<texInfo->mats.size())
+            baseFactor=texInfo->mats[matIdx].factor;
+        if (!hasCol) { col.assign(pos.size(),baseFactor); hasCol=true; }
+        // TEXCOORD_0 + baseColorTexture -> 逐顶点 UV / 贴图索引
+        std::vector<Vec2> uvs;
+        bool hasUV=texInfo && readVec2Accessor(root,bin,
+                       prim.get("attributes").get("TEXCOORD_0").asInt(-1),uvs,false,nullptr)
+                    && uvs.size()==pos.size();
+        int imageId=(texInfo && matIdx>=0 && (size_t)matIdx<texInfo->mats.size())
+                    ? texInfo->mats[matIdx].baseTex : -1;
+        bool useTex=hasUV && imageId>=0 && (size_t)imageId<texInfo->images.size()
+                    && !texInfo->images[imageId].rgba.empty();
         // 蒙皮：在 CPU 上按静止姿态把 JOINTS_0 / WEIGHTS_0 应用到绑定空间顶点。
         // joint 矩阵 = 关节世界矩阵 × inverseBindMatrix，已含网格节点的世界变换，
         // 因此蒙皮网格不再重复施加节点自身 transform（否则模型被额外放大/平移）。
@@ -428,6 +525,7 @@ static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>&
             if (hasNor) for (size_t k=0;k<nor.size();++k) nor[k]=normalize(applyDir(transform,nor[k]));
         }
         Mesh part;
+        if (useTex) part.textures.push_back(texInfo->images[imageId]);
         for (size_t k=0;k+2<ids.size();k+=3) {
             if (ids[k]>=pos.size()||ids[k+1]>=pos.size()||ids[k+2]>=pos.size()) continue;
             uint32_t base=(uint32_t)part.pos.size();
@@ -437,6 +535,7 @@ static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>&
                 part.nor.push_back(hasNor?nor[id]:normalize(cross(pos[ids[k+1]]-pos[ids[k]],
                                                                   pos[ids[k+2]]-pos[ids[k]])));
                 if (hasCol) part.col.push_back(col[id]);
+                if (useTex) { part.uv.push_back(uvs[id]); part.texId.push_back(0); }
             }
             part.idx.push_back(base); part.idx.push_back(base+1); part.idx.push_back(base+2);
         }
@@ -445,16 +544,18 @@ static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>&
 }
 static void visitNode(const JV& root, const std::vector<unsigned char>& bin,
                       int nodeIdx, const Mat4& parent,
-                      const std::vector<SkinData>* skins, Mesh& out, int depth, std::string* err) {
+                      const std::vector<SkinData>* skins, const GltfTextureInfo* texInfo,
+                      Mesh& out, int depth, std::string* err) {
     if (depth>32) return;
     const JV& nodes=root.get("nodes");
     if (nodeIdx<0||(size_t)nodeIdx>=nodes.arr.size()) return;
     const JV& n=nodes.arr[nodeIdx];
     Mat4 world=parent*nodeMatrix(n);
-    loadMeshPrimitives(root,bin,n.get("mesh").asInt(-1),world,skins,n.get("skin").asInt(-1),out,err);
+    loadMeshPrimitives(root,bin,n.get("mesh").asInt(-1),world,skins,n.get("skin").asInt(-1),
+                       texInfo,out,err);
     const JV& children=n.get("children");
     for (size_t i=0;i<children.arr.size();++i)
-        visitNode(root,bin,children.arr[i].asInt(-1),world,skins,out,depth+1,err);
+        visitNode(root,bin,children.arr[i].asInt(-1),world,skins,texInfo,out,depth+1,err);
 }
 
 } // namespace
@@ -522,6 +623,7 @@ bool loadGLTF(const std::string& path, Mesh& out, std::string* err) {
     for (size_t i=0;i<nodes.arr.size();++i)
         if (!isChild[i]) buildNodeWorld(nodes,(int)i,identity,nodeWorld,0);
     std::vector<SkinData> skins=buildSkins(root,bin,nodeWorld,err);
+    GltfTextureInfo texInfo=buildGltfTextureInfo(root,bin,path);
 
     const JV& scenes=root.get("scenes");
     if (!scenes.arr.empty()) {
@@ -529,10 +631,10 @@ bool loadGLTF(const std::string& path, Mesh& out, std::string* err) {
         if (si<0||(size_t)si>=scenes.arr.size()) si=0;
         const JV& ns=scenes.arr[si].get("nodes");
         for (size_t i=0;i<ns.arr.size();++i)
-            visitNode(root,bin,ns.arr[i].asInt(-1),identity,&skins,out,0,err);
+            visitNode(root,bin,ns.arr[i].asInt(-1),identity,&skins,&texInfo,out,0,err);
     } else {
         for (size_t i=0;i<nodes.arr.size();++i)
-            visitNode(root,bin,(int)i,identity,&skins,out,0,err);
+            visitNode(root,bin,(int)i,identity,&skins,&texInfo,out,0,err);
     }
     if (out.idx.empty()) { if(err) *err="glTF 没有可读取的三角形"; return false; }
     out.name=isGLB?"GLB":"glTF";

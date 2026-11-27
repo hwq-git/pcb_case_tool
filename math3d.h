@@ -1,6 +1,12 @@
 #pragma once
 #include <cmath>
 
+struct Vec2 {
+    float x, y;
+    Vec2() : x(0), y(0) {}
+    Vec2(float a, float b) : x(a), y(b) {}
+};
+
 struct Vec3 {
     float x, y, z;
     Vec3() : x(0), y(0), z(0) {}
