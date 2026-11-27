@@ -1,10 +1,10 @@
 # PCB Case Tool — 项目状态与交接
 
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
-> **更新时间**：2026-11-26 14:30
-> **Git HEAD**：`5907278`（6 次提交，工作区干净）
+> **更新时间**：2026-11-26 15:35（本轮补齐 4.1 中除「GUI 参数编辑」外的全部 6 项）
+> **Git HEAD**：`f11ea9c`；本轮改动**尚未提交**，工作区有新增/修改文件
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
-> **规模**：核心代码 1314 行 C++11、8 份配置、README 121 行、TUTORIAL 192 行、4 张预览图
+> **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
 ---
 
@@ -31,7 +31,9 @@
 | C++11 + CMake + MinGW UCRT64 | 复用黑洞项目已验证的 `Vec3`/`Mat4` 与轨道相机，起点不是零 |
 | OpenGL 3.3 Core / GLSL 330，单方向光 Blinn-Phong | 由 Mesa llvmpipe 软件渲染提供；HD3000 硬件只到 OpenGL 3.1 |
 | 分段墙算法而非 CSG | 侧壁开孔按边界切成矩形段生成盒子，稳定、零外部几何库依赖 |
-| 配置文件热重载（F5）而非 GUI 参数面板 | 用户是程序员，改 ini 比做 UI 更快 |
+| 配置文件热重载（F5）而非 GUI 参数面板 | 用户是程序员，改 ini 比做 UI 更快；本轮用户明确「GUI 参数编辑不管」 |
+| 窗口内文字用 GDI 位图纹理 | 中文/任意路径都要显示，又不引入 ImGui 或字体资源 |
+| 文件对话框用 Windows 原生 comdlg32 | 零外部依赖，宽字符 API 天然支持中文路径 |
 | 导出二进制 STL | 切片软件可直接读取 |
 | 大模型自动简化（仅显示，不写回） | 软件渲染下 67 万面无法交互 |
 
@@ -50,13 +52,17 @@ cd pcb_case_tool
 ./run.sh                          # 启动（必须走这个）
 ./run.sh config_sphere.ini        # 指定配置启动
 ./run.sh "D:/中文路径/模型.obj"   # 命令行直接打开 3D 模型
+./run.sh a.stl b.obj              # 一次打开多个模型（并排显示）
+./build/selftest.exe              # 单独跑 76 项回归自检
+python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另存为）
 ```
 
-**三个硬性注意**：
+**四个硬性注意**：
 
 1. **必须走 `run.sh`**：它设置 `GALLIUM_DRIVER=llvmpipe` 并准备 Mesa DLL。直接双击 exe 会走 ZINK/Vulkan 后端，报窗口创建失败 / 黑屏。
 2. **编译前先关掉正在运行的 `pcb_case.exe`**：exe 被占用时复制失败（已修成不静默吞错），否则会一直运行旧版本。排查手法是对比 `main.cpp` / `pcb_case.exe` / `build/pcb_case.exe` 三者时间戳。
 3. **`build_mingw.sh` 开头会 `rm -rf build`**：临时测试脚本别放 `build/`，放项目根目录或 `/tmp`。
+4. **构建脚本会在复制 exe 之前自动跑 `selftest.exe`**：自检失败即 `set -e` 中断，`pcb_case.exe` 不会更新；这是故意的，别把它当成构建脚本坏了。
 
 ---
 
@@ -106,39 +112,57 @@ cd pcb_case_tool
 - `test_model.obj`（低模钻石，8 面，用于验证拖放）
 - 预览图：`preview.png`、`preview_sphere.png`、`preview_laptop_c.png`、`preview_real_model.png`
 
+### 3.6 本轮补齐（4.1 中除「GUI 参数编辑」外的 6 项，全部实测通过）
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| 窗口内状态栏 / 文字提示 | `hud.h/cpp`：GDI 把中文画进 32bpp DIB，上传为 GL 纹理，屏幕空间 quad 叠加；顶部信息条 + 底部最近 4 条消息（按级别着色）+ H 帮助面板 | GUI 实拍：中文清晰、无乱码、无上下翻转；导出/加载/切换消息逐条可见 |
+| 顶盖 / 底盒分件导出 | `buildCaseParts(cfg, base, lid)`：`buildCase()` = 二者合并；`Shift+S` → `case_bottom.stl` + `case_lid.stl`，`Shift+E` 导出 OBJ | 实拍消息：644 + 12 三角形；自检「整体 = 底盒 + 顶盖」12 份配置全过 |
+| 圆形 / 异形开孔 | `round_cutout` / `ellipse_cutout` / `poly_cutout` / `round_slot` / `ellipse_slot` / `poly_slot`；统一 `Profile` 轮廓 + 条带化带斜面六面体，**没有引入 CSG** | 自检用射线证明孔中心贯通、非开孔区实心、存在倾斜孔壁；实拍圆孔/三角孔/六边形孔边缘平滑 |
+| 导入模型导出 / 另存 | 查看模式 `S`/`E` 导出 `model_export.*`，用**未简化的原始网格**；`Ctrl+S` 调 `GetSaveFileNameW` 自选文件名与格式；`O` 用 `GetOpenFileNameW` 多选 | 实拍 `my_custom_name.obj` 导出成功（首行 `# PCB Case Tool - generated`）；导入模型导出 8 三角形 STL |
+| OBJ 导出 | `saveOBJ`（`v` / `vn` / `f a//a`）+ `saveMeshAuto` 按扩展名分派 | 12 份配置 STL/OBJ 导出回读面数一致；未知扩展名被拒绝 |
+| 多文件拖放 | `dropCB` 遍历全部路径；模型列表沿 X 并排，`[` `]` 切换单件、`A` 显示全部、命令行也支持多个模型 | 实拍「已加载 3 个文件，672 → 672 三角形」并排 3 个模型；`]` 切换到 `模型 1/3` |
+
+配套交付：`selftest.cpp`（76 项无头回归自检，接入 `build_mingw.sh`，失败即中断构建）、
+`gui_capture.py`（ctypes + GDI 实拍，模拟按键 / 多文件拖放 / 另存为）、
+`config_round_cutout.ini` / `config_round_slot.ini`、3 张新预览图、README/TUTORIAL 全面更新。
+
 ---
 
 ## 4. 未完成 / 已知限制
 
-### 4.1 提过但尚未实现（按用户可感知程度排序）
+### 4.1 提过的待办（本轮结清 6/7，详见 3.6）
 
-| 项 | 现状 | 备注 |
+| 项 | 状态 | 备注 |
 |---|---|---|
-| **窗口内状态栏 / 文字提示** | `gStatus` 只 `printf` 到控制台，程序无任何文字渲染能力 | 用户不开控制台就看不到加载结果和报错；这是当前最影响体验的缺口 |
-| **顶盖 / 底盒分件导出** | 只能整体导出一个 STL | 我曾主动提议（方便打印后组装），用户未回应 |
-| **圆形 / 异形开孔** | `cutout` 和 `slot` 都只支持矩形 | 我曾主动提议；需要真正的 CSG 或轮廓布尔 |
-| **导入模型的导出 / 另存** | `S` 固定导出 `gCaseMesh` 到 `case_output.stl` | 导入的 STL/OBJ 不能导出，也不能改文件名 |
-| **OBJ 导出** | 无 | 只有 STL 导出 |
-| **多文件拖放** | `dropCB` 只处理 `paths[0]` | 拖入多个文件时只开第一个 |
-| **GUI 参数编辑** | 无，只能改 ini 再按 F5 | 早期主动决定，不算 bug |
+| 窗口内状态栏 / 文字提示 | ✅ 已实现 | GDI 文字纹理 HUD，控制台输出同时保留 |
+| 顶盖 / 底盒分件导出 | ✅ 已实现 | `Shift+S` / `Shift+E`，STL 与 OBJ 都支持 |
+| 圆形 / 异形开孔 | ✅ 已实现 | 轮廓条带化，多边形近似；**仍未引入 CSG** |
+| 导入模型的导出 / 另存 | ✅ 已实现 | 导出用未简化原始网格；`Ctrl+S` 自选文件名 |
+| OBJ 导出 | ✅ 已实现 | `saveOBJ` + `saveMeshAuto` |
+| 多文件拖放 | ✅ 已实现 | 全部加载 + 并排 + 单件/全部切换 |
+| **GUI 参数编辑** | ⛔ 本轮按用户要求「不管」 | 仍只能改 ini 再按 F5；这是有意保留的设计，不是遗漏 |
 
 ### 4.2 明确的技术边界（写进 README，改动需谨慎）
 
-- 开孔必须完全位于墙面范围内（超界自动裁剪）；分段墙会产生少量**内部重叠面**，切片软件一般自动处理，介意则需 Meshmixer / Netfabb 修复
+- 开孔必须完全位于墙面范围内（超界自动裁剪）；轮廓按竖直线截面取外包区间，**只适合凸轮廓**（凹多边形凹陷会被填平）
+- 圆/椭圆孔是 `seg` 段**正多边形近似**，不是数学圆弧曲面；分段墙在相邻条带间仍有少量共面/内部重叠面，介意需 Meshmixer / Netfabb 修复
 - `keycap` 是四棱台近似，**无圆角、无碗形顶面**
 - 安装柱只能是固定圆柱 / 圆环柱，不支持异形
 - 查看器**不编辑导入的网格**：无选择、无变换、无网格修复、无测量
 - 渲染只有单色 Blinn-Phong，**无材质 / 纹理 / MTL / 顶点色**；导入模型的颜色信息全部丢弃
-- 简化阈值硬编码 `MAX_TRIS = 40000`（`main.cpp`）；简化结果**仅用于显示，不写回原文件**
+- 简化阈值硬编码 `MAX_TRIS = 40000`（`main.cpp`）；简化结果**仅用于显示**，导出导入模型时写回未简化的原始网格
+- HUD 依赖 Windows GDI（`gdi32`）与 comdlg32（`file_dialog.cpp` 有非 Windows 的空实现，但GL 主程序本就只跑 Windows）
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅
 
 ### 4.3 工程债
 
-- **无持久化测试套件**：所有自检程序（绕序检查、配置检查、拖放模拟、截图脚本）都是临时文件，验证完即删。改代码后没有一键回归测试。
-- 无 CI、无单元测试框架
-- `main.cpp` 397 行单体，渲染/交互/加载/导出混在一起，未分层
-- 预览图是手工截图的 PNG 快照，不会随代码自动更新
-- 文档与代码同步靠人工，README 的「已知限制」需随功能更新
+- ✅ **回归自检已沉淀**：`selftest.cpp` 纳入仓库，`build_mingw.sh` 每次编译自动运行，失败即中断构建。
+- ✅ **GUI 实拍脚本已沉淀**：`gui_capture.py` 可一键重生成截图，不再靠手工截屏。
+- 仍无 CI、无单元测试框架（自检是单文件断言式，够用但不是框架）。
+- `main.cpp` 从 397 行涨到约 500 行，渲染/交互/加载/导出仍混在一起，未分层（HUD 与文件对话框已拆出去）。
+- 旧预览图（`preview_sphere.png` 等）是改动前的快照，不含新状态栏；新预览图由实拍脚本生成。
+- 文档与代码同步靠人工。
 
 ---
 
@@ -157,6 +181,14 @@ cd pcb_case_tool
 | GUI 截图上下翻转 | `GetDIBits` 用 `biHeight=-h` 时 buf 首行已是屏幕顶行，又做了翻转 | 正序写 PNG |
 | 模拟拖放无效却误判「程序没修好」 | `DROPFILES` 结构构造错误 | 必须 `pFiles=20, pt, fNC, fWide=1` + UTF-16LE 路径双 NUL 结尾 |
 | `Window creation failed` 黑屏 | Mesa 走 ZINK/Vulkan 后端 | `GALLIUM_DRIVER=llvmpipe`，必须用 `run.sh` |
+| HUD 状态栏整片不显示（3D 正常） | 主循环开着 `GL_CULL_FACE`，屏幕空间 quad 是顺时针绕序，被背面剔除 | `Hud::render` 里 `glDisable(GL_CULL_FACE)`，绘制完恢复 |
+| C++11 编译不过 `Panel{...}` | 带默认成员初始化器（NSDMI）的类型在 C++11 不是聚合体 | 用工厂 lambda 逐字段赋值，不要为此升级 C++ 标准 |
+| GDI 文字纹理全透明 | GDI 在 32bpp DIB 上只写 RGB，不写 alpha 通道 | 绘制完遍历像素把 alpha 统一置 255，面板整块不透明、面板外不画 quad |
+| 自检误报「非开孔区仍为实心」 | 射线交点恰好落在 lo/hi 厚度边界，被 ±0.02 内缩判据排除 | 边界命中改为包含端点 |
+| 自检误报「平板没有斜面孔壁」 | 平板孔壁法线在 XZ 平面内，不含 Y 分量 | 斜面判据改为「≥2 个非零法线分量」 |
+| 自检残留 `selftest_中文.obj` | 文件用宽字符 API 创建，却用 CRT `std::remove`（按 GBK 解释 UTF-8 路径）删除，删不掉 | `selftest.cpp` 加 `removeFile()`，Windows 下走 `DeleteFileW` |
+| 另存为自动化改不了文件名 | comdlg32 有内部文件名缓存，`SetWindowTextW(Edit)` 不同步；新式对话框还可能没有 Edit 子控件 | 把完整路径放剪贴板，用 `Ctrl+V` + Enter |
+| 模拟快捷键不生效 | GLFW 从 `GetKeyState` 读修饰键，`PostMessage` 不改变全局按键状态 | 用 `keybd_event` 真实按下 Ctrl / Shift |
 
 **排查思路上最有价值的两条**：
 1. 路径编码问题用**对照实验**定位：同一文件 UTF-8 中文路径失败 / 复制到英文路径成功 → 与解析器无关。
@@ -174,6 +206,8 @@ cd pcb_case_tool
 | `19d6a0d` | 添加 `test_model.obj` 测试模型 |
 | `48c9636` | 查看模式隔离 + 构建脚本静默复制失败修复 |
 | `5907278` | 中文路径加载修复 + 大模型自动简化 + 命令行打开模型 |
+| `f11ea9c` | 添加项目状态与交接文档 PROJECT_STATUS.md |
+| （未提交） | 本轮：HUD 状态栏 / 轮廓开孔 / 分件与 OBJ 导出 / 多文件拖放 / 另存为 / selftest 与实拍脚本 |
 
 ---
 
@@ -181,18 +215,20 @@ cd pcb_case_tool
 
 - **无头自检**：临时 cpp 直接 `#include "mesh.h"`，链接 `mesh.cpp case_builder.cpp`，检查三角形数、包围盒、绕序、STL 导出回读。放项目根目录，别放 `build/`。
 - **绕序检查**：`dot(normalize(cross(b-a,c-a)), normalize(n)) < -0.1` 计数，必须为 0。
-- **GUI 实拍**：Python + `ctypes` 枚举窗口 → GDI `BitBlt` / `GetDIBits` → 纯 Python zlib 写 PNG（无 PIL）。用 `subprocess` 启动 exe 时要用**项目根目录的绝对路径**（DLL 都在那里）。
+- **GUI 实拍**：`python gui_capture.py gui_shots`（ctypes 枚举窗口 → GDI `BitBlt`/`GetDIBits` → 纯 Python zlib 写 PNG，无 PIL），脚本会模拟按键、`WM_DROPFILES` 多文件拖放、另存为对话框。启动 exe 时要用**项目根目录的绝对路径**（DLL 都在那里）并设 `GALLIUM_DRIVER=llvmpipe`。
 - **拖放模拟**：`PostMessageW(WM_DROPFILES=0x0233)` + `GlobalAlloc/GlobalLock`；ctypes 必须显式设 `restype/argtypes` 为 `c_void_p`，否则 64 位句柄被截断。
+- **射线验证开孔**：Möller–Trumbore 求交，检查孔中心处厚度区间内无面、非开孔区有面（比肉眼看截图可靠）。
+- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`；也可单独跑 `./build/selftest.exe`。
 
 ---
 
 ## 8. 下一个会话的建议起点
 
-1. **优先补窗口内状态显示**：把 `gStatus` 画到窗口里（哪怕是简单的位图字体），用户不必开控制台就能看到「已加载 xxx（N 三角形）」和报错。这是当前最明显的体验缺口。
-2. **分件导出 STL**：顶盖 / 底盒分别导出，方便打印后组装；改动集中在 `exportSTL()` 与 `buildCase()` 的分层生成。
-3. **沉淀回归测试**：把反复手写的绕序检查 / 配置检查 / STL 回读做成一个 `selftest.cpp` 纳入仓库，避免每次改几何都临时造脚本。
+1. **先提交本轮改动**：目前全部改动都在工作区未提交（HEAD 仍是 `f11ea9c`）。
+2. 若继续完善，按性价比排序：`main.cpp` 分层（把加载/导出拆出去）、支持凹轮廓（按 even-odd 多区间生成实心段）、`O` 键多选打开补一次 GUI 实拍、旧预览图用 `gui_capture.py` 重拍统一风格。
+3. 4.1 只剩「GUI 参数编辑」，用户本轮明确不处理，不要主动做。
 
-**不要做的事**：不要把项目拉回「动画软件 / 编辑器」方向；不要为了「纯 C」推翻现有 C++11 代码；不要引入 ImGui；不要为圆形开孔贸然引入 CSG 库（会破坏当前零外部几何依赖的优势）。
+**不要做的事**：不要把项目拉回「动画软件 / 编辑器」方向；不要为了「纯 C」推翻现有 C++11 代码；不要引入 ImGui；不要为圆形开孔贸然引入 CSG 库（轮廓条带化已经够用，破坏零外部几何依赖不划算）。
 
 ---
 
@@ -201,11 +237,14 @@ cd pcb_case_tool
 | 文件 | 作用 |
 |---|---|
 | `main.cpp` | 渲染循环、轨道相机、交互快捷键、拖放、加载/导出入口 |
-| `mesh.h/cpp` | 网格结构、几何图元、STL/OBJ 读写、UTF-8 路径打开、顶点聚类简化 |
-| `case_builder.h/cpp` | 配置解析、外壳与 5 种形状生成 |
+| `hud.h/cpp` | 窗口内状态栏 / 消息历史 / 帮助面板（GDI 文字纹理 + GL overlay） |
+| `file_dialog.h/cpp` | Windows 原生打开 / 另存为对话框（UTF-8 ↔ UTF-16） |
+| `mesh.h/cpp` | 网格结构、几何图元（含 `addHexahedron`）、STL/OBJ 读写、简化 |
+| `case_builder.h/cpp` | 配置解析、轮廓开孔、外壳与 5 种形状生成、分件生成 |
 | `math3d.h` | `Vec3` / `Mat4`（复用自 `blackhole_simulation`） |
-| `config.ini` | 默认矩形 PCB 外壳配置 |
-| `config_*.ini` | 球体 / 椭球 / 键帽 / 笔记本 A/B/C/D 面示例 |
+| `selftest.cpp` | 76 项无头回归自检（纳入 CMake 与构建脚本） |
+| `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图） |
+| `config.ini` / `config_*.ini` | 默认配置 + 11 份示例（含 `config_round_cutout/slot.ini`） |
 | `README.md` | 快速开始、操作、配置、实现要点、已知限制 |
 | `TUTORIAL.md` | 五种形状参数详解、笔记本面、工作流、FAQ |
 | `test_model.obj` | 低模钻石，拖放验证用 |

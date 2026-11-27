@@ -13,7 +13,7 @@ static std::string trim(const std::string& s) {
     return s.substr(a,b-a);
 }
 
-// 解析 "x, y, z" 形式的浮点列表
+// 解析 "x, y, z" 形式的浮点列表；expect=0 表示数量不限
 static bool parseFloatList(const std::string& s, std::vector<float>& out, int expect) {
     out.clear();
     std::stringstream ss(s);
@@ -27,6 +27,44 @@ static bool parseFloatList(const std::string& s, std::vector<float>& out, int ex
         out.push_back(v);
     }
     return expect==0 || (int)out.size()==expect;
+}
+
+// ---------------- 开孔轮廓 ----------------
+static Profile makeRectProfile(float u0, float v0, float u1, float v1) {
+    Profile p;
+    p.pts.push_back(std::make_pair(std::min(u0,u1), std::min(v0,v1)));
+    p.pts.push_back(std::make_pair(std::max(u0,u1), std::min(v0,v1)));
+    p.pts.push_back(std::make_pair(std::max(u0,u1), std::max(v0,v1)));
+    p.pts.push_back(std::make_pair(std::min(u0,u1), std::max(v0,v1)));
+    return p;
+}
+
+static int clampSeg(int s) { return std::max(6, std::min(96, s)); }
+
+// 圆 / 椭圆轮廓：用 seg 段正多边形近似，seg 越大孔越圆滑
+static Profile makeRoundProfile(float cu, float cv, float ru, float rv, int seg) {
+    Profile p;
+    seg = clampSeg(seg);
+    const float PI=3.14159265f;
+    for (int i=0;i<seg;++i) {
+        float a=2.0f*PI*(float)i/(float)seg;
+        p.pts.push_back(std::make_pair(cu+ru*std::cos(a), cv+rv*std::sin(a)));
+    }
+    return p;
+}
+
+// 从 nums[from] 开始按 (u,v) 成对读取多边形顶点
+static Profile makePolyProfile(const std::vector<float>& nums, size_t from) {
+    Profile p;
+    for (size_t i=from; i+1<nums.size(); i+=2)
+        p.pts.push_back(std::make_pair(nums[i],nums[i+1]));
+    return p;
+}
+
+static void pushWallOpening(CaseConfig& cfg, int face, const Profile& p) {
+    if (face<0 || face>3 || p.pts.size()<3) return;
+    WallOpening o; o.face=face; o.profile=p;
+    cfg.wallOpenings.push_back(o);
 }
 
 bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
@@ -44,6 +82,7 @@ bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
         size_t eq=line.find('=');
         if (eq==std::string::npos) continue;
         std::string key=trim(line.substr(0,eq));
+        for (char& ch:key) ch=(char)std::tolower((unsigned char)ch);
         std::string val=trim(line.substr(eq+1));
         std::vector<float> nums;
 
@@ -60,7 +99,7 @@ bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
         else if (key=="post_outer_r") { parseFloatList(val,nums,1); cfg.postR=nums[0]; }
         else if (key=="post_hole_r")  { parseFloatList(val,nums,1); cfg.postHoleR=nums[0]; }
         // ---- 形状预设参数 ----
-        else if (key=="shape")         { cfg.shape=val; for(char& c:cfg.shape) c=(char)std::tolower((unsigned char)c); }
+        else if (key=="shape")         { cfg.shape=val; for(char& ch:cfg.shape) ch=(char)std::tolower((unsigned char)ch); }
         else if (key=="radius")        { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.radius=nums[0]; }
         else if (key=="radius_x")      { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.radiusX=nums[0]; }
         else if (key=="radius_y")      { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.radiusY=nums[0]; }
@@ -73,14 +112,36 @@ bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
         else if (key=="plate_width")   { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.plateW=nums[0]; }
         else if (key=="plate_depth")   { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.plateD=nums[0]; }
         else if (key=="plate_thick")   { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.plateT=nums[0]; }
+        // ---- 平板开孔：矩形 / 圆 / 椭圆 / 多边形 ----
         else if (key=="slot") {
-            if (!parseFloatList(val,nums,4)) {
+            if (!parseFloatList(val,nums,4) || nums[2]<=0 || nums[3]<=0) {
                 if(err) *err="配置第"+std::to_string(lineNo)+"行 slot 格式错误";
                 return false;
             }
             Slot s; s.x=nums[0]; s.z=nums[1]; s.w=nums[2]; s.d=nums[3];
-            if (s.w>0 && s.d>0) cfg.slots.push_back(s);
+            cfg.slots.push_back(s);
+            cfg.plateOpenings.push_back(makeRectProfile(s.x-s.w*0.5f, s.z-s.d*0.5f,
+                                                        s.x+s.w*0.5f, s.z+s.d*0.5f));
         }
+        else if (key=="round_slot" || key=="ellipse_slot") {
+            bool round=(key=="round_slot");
+            if (!parseFloatList(val,nums,0) || nums.size()<(round?3u:4u)) {
+                if(err) *err="配置第"+std::to_string(lineNo)+"行 "+key+" 格式错误";
+                return false;
+            }
+            float rx=nums[2], rz=round?rx:nums[3];
+            int seg=clampSeg(nums.size()>(round?3u:4u) ? (int)nums[round?3:4] : cfg.segments);
+            if (rx<=0 || rz<=0) { if(err) *err="配置第"+std::to_string(lineNo)+"行 "+key+" 半径必须为正"; return false; }
+            cfg.plateOpenings.push_back(makeRoundProfile(nums[0],nums[1],rx,rz,seg));
+        }
+        else if (key=="poly_slot") {
+            if (!parseFloatList(val,nums,0) || nums.size()<6 || nums.size()%2!=0) {
+                if(err) *err="配置第"+std::to_string(lineNo)+"行 poly_slot 需要偶数个坐标（至少 3 个点）";
+                return false;
+            }
+            cfg.plateOpenings.push_back(makePolyProfile(nums,0));
+        }
+        // ---- 安装孔 ----
         else if (key=="hole") {
             if (!parseFloatList(val,nums,3) || nums[2]<=0) {
                 if(err) *err="配置第"+std::to_string(lineNo)+"行 hole 格式错误";
@@ -89,13 +150,34 @@ bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
             MountHole h; h.x=nums[0]; h.z=nums[1]; h.d=nums[2];
             cfg.holes.push_back(h);
         }
+        // ---- 侧壁开孔：矩形 / 圆 / 椭圆 / 多边形 ----
         else if (key=="cutout") {
-            if (!parseFloatList(val,nums,5)) {
+            if (!parseFloatList(val,nums,5) || nums[2]<=0 || nums[4]<=0) {
                 if(err) *err="配置第"+std::to_string(lineNo)+"行 cutout 格式错误";
                 return false;
             }
             Cutout c; c.face=(int)nums[0]; c.u=nums[1]; c.w=nums[2]; c.y0=nums[3]; c.h=nums[4];
-            if (c.face>=0 && c.face<=3 && c.w>0 && c.h>0) cfg.cutouts.push_back(c);
+            cfg.cutouts.push_back(c);
+            pushWallOpening(cfg, c.face,
+                makeRectProfile(c.u-c.w*0.5f, c.y0, c.u+c.w*0.5f, c.y0+c.h));
+        }
+        else if (key=="round_cutout" || key=="ellipse_cutout") {
+            bool round=(key=="round_cutout");
+            if (!parseFloatList(val,nums,0) || nums.size()<(round?4u:5u)) {
+                if(err) *err="配置第"+std::to_string(lineNo)+"行 "+key+" 格式错误";
+                return false;
+            }
+            float ru=nums[3], rv=round?ru:nums[4];
+            int seg=clampSeg(nums.size()>(round?4u:5u) ? (int)nums[round?4:5] : cfg.segments);
+            if (ru<=0 || rv<=0) { if(err) *err="配置第"+std::to_string(lineNo)+"行 "+key+" 半径必须为正"; return false; }
+            pushWallOpening(cfg, (int)nums[0], makeRoundProfile(nums[1],nums[2],ru,rv,seg));
+        }
+        else if (key=="poly_cutout") {
+            if (!parseFloatList(val,nums,0) || nums.size()<7 || nums.size()%2!=1) {
+                if(err) *err="配置第"+std::to_string(lineNo)+"行 poly_cutout 需要 面 + 偶数个坐标（至少 3 个点）";
+                return false;
+            }
+            pushWallOpening(cfg, (int)nums[0], makePolyProfile(nums,1));
         }
     }
     // 参数合理性钳制
@@ -109,168 +191,205 @@ bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
     return true;
 }
 
-// 分段墙：在 [uMin,uMax] x [vMin,vMax] 的墙面矩形中，按 holes 切掉开孔，剩余部分生成盒子
-// wallMin/wallMax 是墙厚度方向的范围；uIsX 表示 u 轴对应世界 X（否则对应 Z）
-static void addWallSegmented(Mesh& out,
-                             float uMin, float uMax, float vMin, float vMax,
-                             float wallMin, float wallMax, bool uIsX,
-                             const std::vector<Cutout>& holes) {
-    const float EPS=1e-4f;
-    // 收集 u 方向所有切分点
+// ---------------- 轮廓条带化 ----------------
+// 思路：把每个开孔轮廓按所有顶点的 u 坐标切成竖条，条内轮廓上下边界各是一条直线段。
+// 每条 [ua,ub] 上，实体部分 = 孔区间的补集；两端边界高度不同时生成带斜面的六面体，
+// 于是圆孔得到的是真正的多边形棱柱孔壁（而不是阶梯），且不引入任何 CSG / 布尔库。
+
+static const float EPS=1e-4f;
+
+// 竖直线 u=const 与轮廓的交点外包区间；返回 false 表示该 u 处轮廓不存在
+static bool profileSpan(const Profile& p, float u, float& lo, float& hi) {
+    std::vector<float> vs;
+    const size_t n=p.pts.size();
+    for (size_t i=0;i<n;++i) {
+        const std::pair<float,float>& a=p.pts[i];
+        const std::pair<float,float>& b=p.pts[(i+1)%n];
+        if (std::fabs(b.first-a.first)<1e-9f) {
+            if (std::fabs(u-a.first)<1e-4f) { vs.push_back(a.second); vs.push_back(b.second); }
+            continue;
+        }
+        float u0=std::min(a.first,b.first), u1=std::max(a.first,b.first);
+        if (u<u0-1e-6f || u>u1+1e-6f) continue;
+        float t=(u-a.first)/(b.first-a.first);
+        t=std::max(0.0f,std::min(1.0f,t));
+        vs.push_back(a.second+t*(b.second-a.second));
+    }
+    if (vs.size()<2) return false;
+    std::sort(vs.begin(),vs.end());
+    lo=vs.front(); hi=vs.back();
+    return hi-lo>1e-5f;
+}
+
+// 孔区间 -> 实心区间。零宽孔仍保留一个占位，保证两端区间数量一致，便于配对生成楔形。
+static std::vector<std::pair<float,float>> complementSpans(
+        std::vector<std::pair<float,float>> spans, float vMin, float vMax) {
+    std::sort(spans.begin(),spans.end());
+    std::vector<std::pair<float,float>> out;
+    float cur=vMin;
+    for (size_t i=0;i<spans.size();++i) {
+        float a=std::max(vMin,std::min(vMax,spans[i].first));
+        float b=std::max(vMin,std::min(vMax,spans[i].second));
+        if (a>cur+EPS) out.push_back(std::make_pair(cur,a));
+        else out.push_back(std::make_pair(cur,cur));
+        cur=std::max(cur,b);
+    }
+    if (cur<vMax-EPS) out.push_back(std::make_pair(cur,vMax));
+    else out.push_back(std::make_pair(vMax,vMax));
+    return out;
+}
+
+// 生成一个 u 条带中的实体楔形。mode: 0=竖直墙(u=x), 1=竖直墙(u=z), 2=水平板(v=z,w=y)
+static void emitWedge(Mesh& out, float ua, float ub,
+                      float va0, float va1, float vb0, float vb1,
+                      float w0, float w1, int mode) {
+    if (va1-va0<EPS && vb1-vb0<EPS) return;
+    Vec3 q[8] = {
+        Vec3(ua,va0,w0), Vec3(ub,vb0,w0), Vec3(ub,vb1,w0), Vec3(ua,va1,w0),
+        Vec3(ua,va0,w1), Vec3(ub,vb0,w1), Vec3(ub,vb1,w1), Vec3(ua,va1,w1)
+    };
+    Vec3 p[8];
+    bool flip=true;
+    for (int i=0;i<8;++i) {
+        switch (mode) {
+            case 0:  p[i]=Vec3(q[i].x,q[i].y,q[i].z); flip=false; break;
+            case 1:  p[i]=Vec3(q[i].z,q[i].y,q[i].x); flip=true;  break;
+            default: p[i]=Vec3(q[i].x,q[i].z,q[i].y); flip=true;  break;
+        }
+    }
+    out.addHexahedron(p,flip);
+}
+
+// 在 [uMin,uMax]×[vMin,vMax] 的板/墙里按轮廓挖孔，厚度方向 [wMin,wMax]
+static void addProfileSolid(Mesh& out,
+                            float uMin, float uMax, float vMin, float vMax,
+                            float wMin, float wMax, int mode,
+                            const std::vector<Profile>& profiles) {
+    // u 方向切分点：板边界 + 所有轮廓顶点的 u
     std::vector<float> us;
     us.push_back(uMin); us.push_back(uMax);
-    for (const Cutout& h : holes) {
-        float a=std::max(uMin, h.u - h.w*0.5f);
-        float b=std::min(uMax, h.u + h.w*0.5f);
-        if (b>a+EPS) { us.push_back(a); us.push_back(b); }
-    }
+    for (const Profile& p : profiles)
+        for (const auto& pt : p.pts)
+            if (pt.first>uMin+EPS && pt.first<uMax-EPS) us.push_back(pt.first);
     std::sort(us.begin(),us.end());
-    us.erase(std::unique(us.begin(),us.end(),[](float a,float b){return std::fabs(a-b)<1e-3f;}),us.end());
+    us.erase(std::unique(us.begin(),us.end(),
+             [](float a,float b){ return std::fabs(a-b)<1e-3f; }),us.end());
 
     for (size_t i=0;i+1<us.size();++i) {
         float ua=us[i], ub=us[i+1];
         if (ub-ua<EPS) continue;
-        float um=(ua+ub)*0.5f;
-        // 找出覆盖此 u 段的开孔，收集其 v 区间
-        std::vector<std::pair<float,float>> spans;
-        for (const Cutout& h : holes) {
-            if (um > h.u-h.w*0.5f+EPS && um < h.u+h.w*0.5f-EPS) {
-                float a=std::max(vMin, h.y0);
-                float b=std::min(vMax, h.y0+h.h);
-                if (b>a+EPS) spans.push_back(std::make_pair(a,b));
+        // 稍微往段内缩，避开恰好落在轮廓顶点上导致的零宽交点
+        float pad=(ub-ua)*1e-3f;
+        float ea=ua+pad, eb=ub-pad;
+        std::vector<std::pair<float,float>> sa, sb;
+        for (const Profile& p : profiles) {
+            float la=0,ha=0,lb=0,hb=0;
+            bool oka=profileSpan(p,ea,la,ha);
+            bool okb=profileSpan(p,eb,lb,hb);
+            if (!oka && !okb) continue;        // 该轮廓不影响这一段
+            if (!oka) { float m=(lb+hb)*0.5f; la=ha=m; }
+            if (!okb) { float m=(la+ha)*0.5f; lb=hb=m; }
+            sa.push_back(std::make_pair(la,ha));
+            sb.push_back(std::make_pair(lb,hb));
+        }
+        std::vector<std::pair<float,float>> solidA=complementSpans(sa,vMin,vMax);
+        std::vector<std::pair<float,float>> solidB=complementSpans(sb,vMin,vMax);
+        // 理论上两端数量必然相同；万一不同，退化成按中点切的矩形段，几何依然正确
+        if (solidA.size()!=solidB.size()) {
+            std::vector<std::pair<float,float>> sm;
+            for (const Profile& p : profiles) {
+                float l=0,h=0;
+                if (profileSpan(p,(ea+eb)*0.5f,l,h)) sm.push_back(std::make_pair(l,h));
             }
+            solidA=solidB=complementSpans(sm,vMin,vMax);
         }
-        std::sort(spans.begin(),spans.end());
-        // 在 v 方向切出实体段
-        float cursor=vMin;
-        auto emit=[&](float va,float vb){
-            if (vb-va<EPS) return;
-            Vec3 lo, hi;
-            if (uIsX) { lo=Vec3(ua,va,wallMin); hi=Vec3(ub,vb,wallMax); }
-            else      { lo=Vec3(wallMin,va,ua); hi=Vec3(wallMax,vb,ub); }
-            out.addBox(lo,hi);
-        };
-        for (size_t k=0;k<spans.size();++k) {
-            if (spans[k].first > cursor+EPS) emit(cursor, spans[k].first);
-            cursor=std::max(cursor, spans[k].second);
-        }
-        if (cursor < vMax-EPS) emit(cursor, vMax);
+        for (size_t k=0;k<solidA.size();++k)
+            emitWedge(out,ua,ub, solidA[k].first,solidA[k].second,
+                      solidB[k].first,solidB[k].second, wMin,wMax,mode);
     }
 }
 
-// 水平板开孔：在 XZ 平面按 slot 切成矩形段（笔记本 A/B/C/D 面用）
-static void addPlateSegmented(Mesh& out, const CaseConfig& cfg) {
-    const float hw = cfg.plateW*0.5f, hd = cfg.plateD*0.5f;
-    const float t  = cfg.plateT;
-    const float EPS = 1e-4f;
-    std::vector<float> xs;
-    xs.push_back(-hw); xs.push_back(hw);
-    for (const Slot& s : cfg.slots) {
-        float a = std::max(-hw, s.x - s.w*0.5f);
-        float b = std::min( hw, s.x + s.w*0.5f);
-        if (b > a + EPS) { xs.push_back(a); xs.push_back(b); }
-    }
-    std::sort(xs.begin(), xs.end());
-    xs.erase(std::unique(xs.begin(), xs.end(), [](float a,float b){return std::fabs(a-b)<1e-3f;}), xs.end());
+// ---------------- 外壳生成 ----------------
+void buildCaseParts(const CaseConfig& cfg, Mesh& base, Mesh& lid) {
+    base.clear(); lid.clear();
 
-    for (size_t i = 0; i+1 < xs.size(); ++i) {
-        float xa = xs[i], xb = xs[i+1];
-        if (xb - xa < EPS) continue;
-        float xm = (xa + xb) * 0.5f;
-        // 找出覆盖此 x 段的孔，收集其 z 区间
-        std::vector<std::pair<float,float>> spans;
-        for (const Slot& s : cfg.slots) {
-            if (xm > s.x - s.w*0.5f + EPS && xm < s.x + s.w*0.5f - EPS) {
-                float a = std::max(-hd, s.z - s.d*0.5f);
-                float b = std::min( hd, s.z + s.d*0.5f);
-                if (b > a + EPS) spans.push_back(std::make_pair(a,b));
-            }
-        }
-        std::sort(spans.begin(), spans.end());
-        float cursor = -hd;
-        auto emit = [&](float za, float zb) {
-            if (zb - za < EPS) return;
-            out.addBox(Vec3(xa, 0, za), Vec3(xb, t, zb));
-        };
-        for (size_t k = 0; k < spans.size(); ++k) {
-            if (spans[k].first > cursor + EPS) emit(cursor, spans[k].first);
-            cursor = std::max(cursor, spans[k].second);
-        }
-        if (cursor < hd - EPS) emit(cursor, hd);
-    }
-}
-
-void buildCase(const CaseConfig& cfg, Mesh& out) {
-    out.clear();
-
-    // ---- 形状分派：非盒模型忽略 PCB 相关参数 ----
+    // ---- 形状分派：非盒模型忽略 PCB 相关参数，整体都算作 base ----
     if (cfg.shape == "sphere") {
-        out.name = "Sphere";
+        base.name = "Sphere";
         float r = std::max(0.5f, cfg.radius);
-        out.addEllipsoid(0, r, 0, r, r, r, cfg.segments, std::max(4, cfg.segments/2));
+        base.addEllipsoid(0, r, 0, r, r, r, cfg.segments, std::max(4, cfg.segments/2));
         return;
     }
     if (cfg.shape == "ellipsoid") {
-        out.name = "Ellipsoid";
+        base.name = "Ellipsoid";
         float rx = std::max(0.5f, cfg.radiusX);
         float ry = std::max(0.5f, cfg.radiusY);
         float rz = std::max(0.5f, cfg.radiusZ);
-        out.addEllipsoid(0, ry, 0, rx, ry, rz, cfg.segments, std::max(4, cfg.segments/2));
+        base.addEllipsoid(0, ry, 0, rx, ry, rz, cfg.segments, std::max(4, cfg.segments/2));
         return;
     }
     if (cfg.shape == "keycap") {
-        out.name = "Keycap";
+        base.name = "Keycap";
         float bw = std::max(1.0f, cfg.baseW), bd = std::max(1.0f, cfg.baseD);
         float h  = std::max(0.5f, cfg.keyH);
-        out.addFrustum(Vec3(-bw*0.5f, 0, -bd*0.5f), Vec3(bw*0.5f, h, bd*0.5f), cfg.topScale);
+        base.addFrustum(Vec3(-bw*0.5f, 0, -bd*0.5f), Vec3(bw*0.5f, h, bd*0.5f), cfg.topScale);
         return;
     }
     if (cfg.shape == "plate") {
-        out.name = "Plate";
-        addPlateSegmented(out, cfg);
+        base.name = "Plate";
+        const float hw=cfg.plateW*0.5f, hd=cfg.plateD*0.5f;
+        addProfileSolid(base,-hw,hw,-hd,hd, 0,cfg.plateT, 2, cfg.plateOpenings);
         return;
     }
 
     // ---- box: 矩形 PCB 外壳（默认）----
-    out.name="Case";
+    base.name="CaseBottom";
+    lid.name="CaseLid";
 
     const float hw = cfg.boardW*0.5f + cfg.clearance;   // 内腔半宽
     const float hd = cfg.boardD*0.5f + cfg.clearance;   // 内腔半深
     const float ow = hw + cfg.wall;                      // 外半宽
     const float od = hd + cfg.wall;                      // 外半深
-    const float y0 = 0.0f;
     const float yFloorTop = cfg.floor;
     const float yWallTop = yFloorTop + cfg.boardT + cfg.componentH + cfg.clearance;
 
-    // ---- 底板 ----
-    if (cfg.floor>0) out.addBox(Vec3(-ow,y0,-od), Vec3(ow,yFloorTop,od));
+    // 底板
+    if (cfg.floor>0) base.addBox(Vec3(-ow,0,-od), Vec3(ow,yFloorTop,od));
 
-    // ---- 四面墙（按面分组开孔）----
-    std::vector<Cutout> byFace[4];
-    for (const Cutout& c : cfg.cutouts)
-        if (c.face>=0 && c.face<=3) byFace[c.face].push_back(c);
+    // 四面墙（按面分组开孔）
+    std::vector<Profile> byFace[4];
+    for (const WallOpening& o : cfg.wallOpenings)
+        if (o.face>=0 && o.face<=3) byFace[o.face].push_back(o.profile);
 
     // front(+z): u=X, 墙在 z∈[hd,od]
-    addWallSegmented(out, -ow, ow, yFloorTop, yWallTop, hd, od, true, byFace[0]);
+    addProfileSolid(base,-ow,ow, yFloorTop,yWallTop, hd,od, 0, byFace[0]);
     // back(-z): u=X, 墙在 z∈[-od,-hd]
-    addWallSegmented(out, -ow, ow, yFloorTop, yWallTop, -od, -hd, true, byFace[1]);
+    addProfileSolid(base,-ow,ow, yFloorTop,yWallTop, -od,-hd, 0, byFace[1]);
     // left(-x): u=Z, 墙在 x∈[-ow,-hw]
-    addWallSegmented(out, -hd, hd, yFloorTop, yWallTop, -ow, -hw, false, byFace[2]);
+    addProfileSolid(base,-hd,hd, yFloorTop,yWallTop, -ow,-hw, 1, byFace[2]);
     // right(+x): u=Z, 墙在 x∈[hw,ow]
-    addWallSegmented(out, -hd, hd, yFloorTop, yWallTop, hw, ow, false, byFace[3]);
+    addProfileSolid(base,-hd,hd, yFloorTop,yWallTop, hw,ow, 1, byFace[3]);
 
-    // ---- 安装柱 ----
+    // 安装柱（属于底盒）
     if (cfg.postsEnabled) {
         float rOut=std::max(cfg.postR, 0.5f);
         float rIn=std::max(0.0f, std::min(cfg.postHoleR, rOut*0.8f));
         for (const MountHole& h : cfg.holes) {
-            if (rIn>0.05f) out.addTube(h.x,h.z,rOut,rIn,yFloorTop,yFloorTop+cfg.boardT+2.0f,16);
-            else          out.addCylinder(h.x,h.z,rOut,yFloorTop,yFloorTop+cfg.boardT+2.0f,16);
+            if (rIn>0.05f) base.addTube(h.x,h.z,rOut,rIn,yFloorTop,yFloorTop+cfg.boardT+2.0f,16);
+            else          base.addCylinder(h.x,h.z,rOut,yFloorTop,yFloorTop+cfg.boardT+2.0f,16);
         }
     }
 
-    // ---- 顶盖 ----
-    if (cfg.lidEnabled) out.addBox(Vec3(-ow,yWallTop,-od), Vec3(ow,yWallTop+cfg.lid,od));
+    // 顶盖单独成件（方便打印后组装）
+    if (cfg.lidEnabled) lid.addBox(Vec3(-ow,yWallTop,-od), Vec3(ow,yWallTop+cfg.lid,od));
+}
+
+void buildCase(const CaseConfig& cfg, Mesh& out) {
+    Mesh base, lid;
+    buildCaseParts(cfg,base,lid);
+    out = base;
+    mergeMesh(out, lid);
+    out.name = cfg.shape=="box" ? "Case" : base.name;
 }
 
 void buildBoard(const CaseConfig& cfg, Mesh& out) {

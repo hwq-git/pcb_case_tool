@@ -22,6 +22,17 @@ struct Slot {
     float w, d;   // 孔宽(X) / 孔深(Z)
 };
 
+// 2D 轮廓（闭合多边形）：矩形、圆、椭圆、任意多边形开孔统一表示。
+// 侧壁轮廓的坐标为 (u, 高度)，平板轮廓的坐标为 (x, z)。
+// 约定：轮廓为凸多边形（或竖直线截面只有一个区间的简单多边形）。
+struct Profile {
+    std::vector<std::pair<float,float>> pts;
+};
+struct WallOpening {
+    int face;
+    Profile profile;
+};
+
 struct CaseConfig {
     // 形状预设: box(默认) / sphere / ellipsoid / keycap / plate
     std::string shape = "box";
@@ -52,11 +63,17 @@ struct CaseConfig {
     float topScale = 0.72f;               // keycap 上底收缩比
     float keyH = 8.0f;                    // keycap 高度
     float plateW = 340.0f, plateD = 240.0f, plateT = 2.0f;  // plate
-    std::vector<Slot> slots;              // plate 开孔
+    std::vector<Slot> slots;              // plate 开孔（旧式矩形，解析后并入 plateOpenings）
+
+    // 统一的开孔轮廓（矩形 cutout / slot 解析后也会转成 Profile）
+    std::vector<WallOpening> wallOpenings;
+    std::vector<Profile>     plateOpenings;
 };
 
 bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err);
-// 生成外壳（底板 + 四面带孔墙 + 安装柱 + 顶盖）
+// 分件生成：base = 底板 + 四面墙 + 安装柱（或非 box 形状的完整几何），lid = 顶盖
+void buildCaseParts(const CaseConfig& cfg, Mesh& base, Mesh& lid);
+// 生成外壳（base + lid 合并），保持原有调用方式
 void buildCase(const CaseConfig& cfg, Mesh& out);
 // 生成板子本体（参考用，绿色）
 void buildBoard(const CaseConfig& cfg, Mesh& out);

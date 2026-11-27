@@ -30,6 +30,10 @@ struct Mesh {
     void addEllipsoid(float cx, float cy, float cz, float rx, float ry, float rz, int segU, int segV);
     // 台体（键帽）：下底由 lo/hi 的 XZ 决定，上底在 hi.y 高度按 topScale 收缩
     void addFrustum(const Vec3& lo, const Vec3& hi, float topScale);
+    // 通用六面体：顶点布局与 addBox 相同（0-3 为 wMin 面，4-7 为 wMax 面），
+    // 但 8 个角可独立指定，用于生成带斜面的轮廓开孔墙段。
+    // 法线由面几何计算；flip=true 表示局部坐标系相对世界系发生了反射，需反转绕序。
+    void addHexahedron(const Vec3 p[8], bool flip = false);
     // 变换整个网格
     void translate(const Vec3& t);
 };
@@ -41,5 +45,8 @@ Mesh simplifyMesh(const Mesh& src, size_t maxTris);
 bool loadSTL(const std::string& path, Mesh& out, std::string* err);
 bool loadOBJ(const std::string& path, Mesh& out, std::string* err);
 bool saveSTL(const std::string& path, const Mesh& m, std::string* err);
+bool saveOBJ(const std::string& path, const Mesh& m, std::string* err);
+// 按扩展名（.stl / .obj）自动选择导出格式，未知扩展名返回错误
+bool saveMeshAuto(const std::string& path, const Mesh& m, std::string* err);
 void meshBounds(const Mesh& m, Vec3& lo, Vec3& hi);
 void mergeMesh(Mesh& dst, const Mesh& src);

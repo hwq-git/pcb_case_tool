@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <limits>
 #include <cmath>
+#include <iomanip>
+#include <cctype>
 #include <unordered_map>
 
 #ifdef _WIN32
@@ -203,6 +205,29 @@ void Mesh::addFrustum(const Vec3& lo, const Vec3& hi, float topScale) {
         for (int k = 0; k < 4; ++k) { pos.push_back(p[fc[f][k]]); nor.push_back(n); }
         idx.push_back(base+f*4+0); idx.push_back(base+f*4+1); idx.push_back(base+f*4+2);
         idx.push_back(base+f*4+0); idx.push_back(base+f*4+2); idx.push_back(base+f*4+3);
+    }
+}
+
+void Mesh::addHexahedron(const Vec3 p[8], bool flip) {
+    // 顶点顺序沿用 addBox，保证右手系下每个面朝外；若局部坐标映射到世界时
+    // 交换了两个轴（反射），必须反转四边形方向，否则 GL_CULL_FACE 会剔掉整面墙。
+    static const int fc[6][4] = {
+        {3,2,1,0},{4,5,6,7},{0,4,7,3},{1,2,6,5},{3,7,6,2},{0,1,5,4}
+    };
+    uint32_t base = (uint32_t)pos.size();
+    for (int f=0; f<6; ++f) {
+        int o[4] = {fc[f][0],fc[f][1],fc[f][2],fc[f][3]};
+        if (flip) std::swap(o[1], o[3]);
+        Vec3 n = cross(p[o[1]]-p[o[0]], p[o[2]]-p[o[0]]);
+        n = (length(n)>1e-9f) ? normalize(n) : Vec3(0,1,0);
+        for (int k=0;k<4;++k) { pos.push_back(p[o[k]]); nor.push_back(n); }
+        // 楔形退化的两端可能产生零面积三角形，直接跳过（不留坏面给自检/切片软件）
+        for (int t=0;t<2;++t) {
+            uint32_t a=base+f*4, b=a+1+t, c=a+2+t;
+            Vec3 gn = cross(pos[b]-pos[a], pos[c]-pos[a]);
+            if (length(gn) < 1e-9f) continue;
+            idx.push_back(a); idx.push_back(b); idx.push_back(c);
+        }
     }
 }
 
@@ -444,4 +469,36 @@ bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
     }
     out.name="OBJ";
     return true;
+}
+
+// ---------- OBJ 导出 ----------
+bool saveOBJ(const std::string& path, const Mesh& m, std::string* err) {
+    if (m.idx.size()%3 != 0) { if(err) *err="网格索引不是 3 的倍数"; return false; }
+    if (m.nor.size() != m.pos.size()) { if(err) *err="法线数量与顶点数量不一致"; return false; }
+    std::ofstream f = saveMeshFile(path, std::ios::out);
+    if (!f) { if(err) *err="无法写入: "+path; return false; }
+    f << std::setprecision(9);
+    f << "# PCB Case Tool - generated\n";
+    f << "o " << (m.name.empty()?std::string("mesh"):m.name) << "\n";
+    for (size_t i=0;i<m.pos.size();++i)
+        f << "v " << m.pos[i].x << " " << m.pos[i].y << " " << m.pos[i].z << "\n";
+    for (size_t i=0;i<m.nor.size();++i)
+        f << "vn " << m.nor[i].x << " " << m.nor[i].y << " " << m.nor[i].z << "\n";
+    // 用 v//vn 写法：索引从 1 开始，法线与顶点一一对应，本项目的 loadOBJ 可直接回读
+    for (size_t i=0;i<m.idx.size();i+=3) {
+        uint32_t a=m.idx[i]+1, b=m.idx[i+1]+1, c=m.idx[i+2]+1;
+        f << "f " << a << "//" << a << " " << b << "//" << b << " " << c << "//" << c << "\n";
+    }
+    if (!f.good()) { if(err) *err="写入 OBJ 失败"; return false; }
+    return true;
+}
+
+bool saveMeshAuto(const std::string& path, const Mesh& m, std::string* err) {
+    size_t dot=path.find_last_of('.');
+    std::string ext=(dot==std::string::npos)?"":path.substr(dot+1);
+    for (char& c:ext) c=(char)std::tolower((unsigned char)c);
+    if (ext=="stl") return saveSTL(path,m,err);
+    if (ext=="obj") return saveOBJ(path,m,err);
+    if (err) *err="未知导出格式 ."+ext+"（仅支持 .stl / .obj）";
+    return false;
 }
