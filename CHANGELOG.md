@@ -44,7 +44,7 @@
 | G-code | 指令齐全、E 单调递增 >0、文件回读一致 |
 | SVG / DXF | 分层 `<g>` / LWPOLYLINE 结构断言通过 |
 | GUI 实拍 | `gui_shots_slice/shot_slice.png`：状态栏「切片 54/107 层」、橙色/蓝色轮廓；`shot_slice_export.png`：三格式导出成功 |
-| 降级构建 `-DPCB_ENABLE_IMGUI=OFF` | 上一轮 121 项通过；本轮 142 项尚未重跑（切片引擎不依赖 ImGui，预期通过） |
+| 降级构建 `-DPCB_ENABLE_IMGUI=OFF` | 本轮 142 项全绿，exe 正常生成 |
 
 ---
 

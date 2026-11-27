@@ -60,7 +60,7 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片�
 ## 4. 验证状态
 
 - `build_mingw.sh` 编译通过；`selftest` **142 通过 / 0 失败**（原 121 项 + 切片专项 21 项）。
-- 关闭 ImGui 的降级构建此前通过 121 项自检、exe 可正常启动；切片引擎不依赖 ImGui，`-DPCB_ENABLE_IMGUI=OFF` 下快捷键与导出仍可用（未针对 142 项重新跑降级构建）。
+- 关闭 ImGui 的降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已用本轮代码重建，142 项自检全过、exe 正常生成；切片引擎不依赖 ImGui，快捷键与导出在无面板构建下同样可用。
 - GUI 实拍：`gui_shots_new/shot_imgui.png`、`shot_imgui_closed.png`、`shot_formats.png`（上一轮）。
 - 切片实拍：`gui_shots_slice/shot_slice.png`（状态栏「切片 54/107 层」，模型腰部橙色/蓝色轮廓）、`shot_slice_next.png`、`shot_slice_off.png`、`shot_slice_export.png`（三种格式均导出成功）、`shot_slice_imgui.png`（面板顶部切片参数区）。
 - 临时自检产物 `selftest_slice.*` / `slice_output.*` / `tmp_*` 已加入 `.gitignore`。
@@ -88,7 +88,7 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片�
 2. 凹轮廓支持：按 even-odd 多区间生成实心段（不要为此引入 CSG 库）。
 3. glTF 扩展：读外部 `.bin` 的多 buffer、贴图（需先确认需求）。
 4. ImGui 面板增加「保存当前参数到新 ini」按钮（当前只应用内存，不写回 ini）。
-5. 用 `-DPCB_ENABLE_IMGUI=OFF` 重新跑一次 142 项自检，确认切片在无面板构建下全绿。
+5. ~~用 `-DPCB_ENABLE_IMGUI=OFF` 重跑 142 项自检~~ ✅ 已完成，全绿。
 
 **接手前必读**：`PROJECT_STATUS.md` 第 1 节（不要重启的方向）与第 5 节（踩过的坑）；几何改动后必须跑 `selftest` 的绕序检查。
 

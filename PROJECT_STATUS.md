@@ -221,7 +221,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - ✅ 切片引擎零图形依赖，纳入 `CORE_SOURCES`；自检 21 项专项覆盖求交/闭环/层高/内孔/G-code/SVG/DXF。
 - 临时测试产物 `selftest_slice.*` / `slice_output.*` / `tmp_*` 已加入 `.gitignore`。
 - 仍无 CI、无单元测试框架（自检是单文件断言式，够用但不是框架）。
-- 尚未用 `-DPCB_ENABLE_IMGUI=OFF` 重新跑 142 项自检（此前 121 项降级构建通过）。
+- ✅ 已用 `-DPCB_ENABLE_IMGUI=OFF` 重建并跑 142 项自检，全绿，exe 正常生成。
 - 旧预览图（`preview_sphere.png` 等）是改动前的快照，不含新状态栏；新预览图由实拍脚本生成。
 - 文档与代码同步靠人工。
 
@@ -304,7 +304,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片均已落地；142 项自检与 GUI 实拍同步完成。
 2. 若继续完善，按性价比排序：切片填充优化（层间交替角度 / 回抽 / 搭接，提升实际可打印性）、凹轮廓（even-odd 多区间，不引入 CSG）、glTF 扩展（多 buffer / 贴图）、`O` 多选与另存为补实拍。
 3. ImGui 面板目前只改内存参数、不写回 ini；如需固化参数，可做「导出当前参数为新 ini」按钮。
-4. 待办：用 `-DPCB_ENABLE_IMGUI=OFF` 重新验证 142 项自检（切片引擎不依赖 ImGui，预期通过但未实测）。
+4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 142 项自检并全绿（切片引擎不依赖 ImGui，已实测）。
 
 **不要做的事**：不要把项目拉回「动画软件 / 编辑器」方向；不要为了「纯 C」推翻现有 C++11 代码；不要移除 `config.ini` + 快捷键替代方案；不要为圆形开孔贸然引入 CSG 库（轮廓条带化已经够用，破坏零外部几何依赖不划算）。
 
