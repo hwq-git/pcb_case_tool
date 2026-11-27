@@ -3,7 +3,7 @@
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
 > **新分支入口**：`HANDOVER.md`（`dev/3d-slicing` 分支，从 `dev/next-stage`/`f1ef23f` 切出）。本文保留完整历史与细节。
 > **更新时间**：2026-11-27（新增 3D 文件贴图显示：glTF/GLB 基础色贴图 + OBJ/MTL `map_Kd` + 独立图片；自检扩到 157 项）
-> **Git 状态**：`dev/3d-slicing` 分支；蒙皮修复已提交 `acc8e43`（142→145 项）。本轮贴图支持在工作区未提交（145→157 项，GUI 实拍贴图角色可见）。历史批次：`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
+> **Git 状态**：`dev/3d-slicing` 分支，工作区干净，HEAD `a484861`；蒙皮修复 `acc8e43`（142→145 项）、本轮贴图支持 `a484861`（145→157 项，GUI 实拍贴图角色可见）均已提交。历史批次：`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
@@ -197,7 +197,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 **边界**：只还原静止（bind）姿态，不播放 glTF 动画、不做逐帧变形；贴图支持见 3.11；不读多场景、外部多 buffer。
 
-### 3.11 打开 3D 文件时支持贴图（2026-11-27，编译 + 157 自检 + GUI 实拍通过，工作区未提交）
+### 3.11 打开 3D 文件时支持贴图（2026-11-27，编译 + 157 自检 + GUI 实拍通过，已提交 `a484861`）
 
 | 项 | 实现 | 验证 |
 |---|---|---|
@@ -310,7 +310,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `946feb5` / `f1ef23f` | 同步交接文档哈希 / 添加 `dev/next-stage` 变更说明（ImGui 源码清单与踩坑） |
 | `dev/3d-slicing` | 3D 打印切片：层轮廓预览 + G-code/SVG/DXF 导出 + ImGui 切片参数区 + 142 项自检 + 实拍 |
 | `acc8e43` | glTF/GLB CPU 蒙皮静止姿态 + 相机取景修复 + 3 项专项自检（145 项），两个用户模型 GUI 实拍可见 |
-| 本轮（同分支工作区） | 打开 3D 文件时显示贴图：glTF 基础色贴图 / OBJ+MTL `map_Kd` / 独立图片，vendored stb_image + GPU 分组绘制 + 12 项专项自检（157 项）；未提交 |
+| `a484861`（本轮） | 打开 3D 文件时显示贴图：glTF 基础色贴图 / OBJ+MTL `map_Kd` / 独立图片，vendored stb_image + GPU 分组绘制 + 12 项专项自检（157 项） |
 
 ---
 
@@ -332,7 +332,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 ## 8. 下一个会话的建议起点
 
-1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图均已落地；157 项自检与 GUI 实拍同步完成。本轮贴图改动**未提交**。
+1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图均已落地并提交；157 项自检与 GUI 实拍同步完成，工作区干净。
 2. 若继续完善，按性价比排序：切片填充优化（层间交替角度 / 回抽 / 搭接）、凹轮廓（even-odd 多区间，不引入 CSG）、glTF 法线/粗糙度贴图与动画姿势、`O` 多选与另存为补实拍。
 3. ImGui 面板目前只改内存参数、不写回 ini；如需固化参数，可做「导出当前参数为新 ini」按钮。
 4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 157 项自检并全绿（切片、蒙皮与贴图都不依赖 ImGui，已实测）。

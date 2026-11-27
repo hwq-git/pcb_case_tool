@@ -59,10 +59,12 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片�
 
 ## 4. 验证状态
 
-- `build_mingw.sh` 编译通过；`selftest` **157 通过 / 0 失败**（原 142 项 + 蒙皮专项 3 项）。
-- 关闭 ImGui 的降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已用本轮代码重建，157 项自检全过、exe 正常生成；切片与蒙皮都不依赖 ImGui，快捷键与导出在无面板构建下同样可用。
+- `build_mingw.sh` 编译通过；`selftest` **157 通过 / 0 失败**（原 142 项 + 蒙皮专项 3 项 + 贴图专项 12 项）。
+- 关闭 ImGui 的降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已用本轮代码重建，157 项自检全过、exe 正常生成；切片、蒙皮与贴图都不依赖 ImGui，快捷键与导出在无面板构建下同样可用。
 - GUI 实拍：`gui_shots_new/shot_imgui.png`、`shot_imgui_closed.png`、`shot_formats.png`（上一轮）。
 - 切片实拍：`gui_shots_slice/shot_slice.png`（状态栏「切片 54/107 层」，模型腰部橙色/蓝色轮廓）、`shot_slice_next.png`、`shot_slice_off.png`、`shot_slice_export.png`（三种格式均导出成功）、`shot_slice_imgui.png`（面板顶部切片参数区）。
+- 蒙皮实拍：`gui_shots_skin/shot_gltf.png`、`shot_glb.png`（角色与伞清晰可见）。
+- 贴图实拍：`gui_shots_texture/shot_gltf.png`、`shot_glb.png`（泳装/伞彩色贴图）、`shot_obj.png`（OBJ 四色棋盘）、`shot_external.png`（模型 + 独立 PNG）、`shot_gltf_c_off.png`（`C` 关闭顶点色后贴图仍在）。
 - 临时自检产物 `selftest_slice.*` / `slice_output.*` / `tmp_*` 已加入 `.gitignore`。
 - 旧截图仍在 `gui_shots/`、`gui_shots_color/`。
 
@@ -73,7 +75,7 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片�
 - 开孔轮廓按竖直线截面取外包区间，**只适合凸轮廓**；凹多边形凹陷会被填平。圆/椭圆孔是正多边形近似，不引入 CSG。
 - `keycap` 无圆角/碗形顶面；安装柱只有固定圆柱/圆环柱。
 - 查看器**不编辑导入网格**：无选择、无变换、无修复、无测量。
-- 渲染为单方向光 Blinn-Phong：支持顶点色 / MTL `Kd` / PLY / COFF / `COLOR_0`，**不支持贴图 / 法线贴图 / 完整 MTL**。
+- 渲染为单方向光 Blinn-Phong：支持顶点色 / MTL `Kd` / PLY / COFF / `COLOR_0` / **基础色贴图**（glTF 与 OBJ MTL，vendored stb_image）；**不支持法线贴图 / 粗糙度 / 自发光 / 完整 MTL**。
 - glTF 读取只处理三角形列表（mode=4），**骨骼只还原静止姿态（CPU 蒙皮），不播动画、不做逐帧变形**；贴图只显示基础色，不读法线/粗糙度/自发光贴图、不读多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）。
 - HUD 依赖 GDI（`gdi32`），文件对话框依赖 `comdlg32`；ImGui 中文字体依赖 `C:/Windows/Fonts/simhei.ttf`，缺失时退回内置英文字形。
 - `MAX_TRIS` 现在是 `ModelManager` 构造参数（默认 40000），不再硬编码在 `main.cpp`。
@@ -86,10 +88,10 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片�
 
 1. 切片填充优化：层间交替角度、轮廓/填充搭接、回抽与首层附加实心，提升 G-code 实际可打印性。
 2. 凹轮廓支持：按 even-odd 多区间生成实心段（不要为此引入 CSG 库）。
-3. glTF 扩展：读外部 `.bin` 的多 buffer、贴图（需先确认需求）。
+3. glTF 扩展：读外部 `.bin` 的多 buffer、法线/粗糙度/自发光贴图（基础色贴图已支持）。
 4. ImGui 面板增加「保存当前参数到新 ini」按钮（当前只应用内存，不写回 ini）。
 5. ~~用 `-DPCB_ENABLE_IMGUI=OFF` 重跑自检~~ ✅ 已完成，157 项全绿。
-6. glTF 动画姿势 / 贴图（当前只显示材质基色；用户若要求还原原图配色再做）。
+6. glTF 动画姿势（贴图已支持基础色；动画仍只还原静止姿态）。
 
 **接手前必读**：`PROJECT_STATUS.md` 第 1 节（不要重启的方向）与第 5 节（踩过的坑）；几何改动后必须跑 `selftest` 的绕序检查。
 
