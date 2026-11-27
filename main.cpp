@@ -11,7 +11,7 @@
 //   S / E    快速导出 STL / OBJ（查看模式导出未简化的导入模型）
 //   Shift+S / Shift+E  分件导出底盒 + 顶盖
 //   Ctrl+S   另存为：自选文件名与 STL/OBJ 格式
-//   W 线框 / B PCB板 / K 占位盒 / G 网格 / R 重置相机 / H 窗口内帮助
+//   C 颜色开关 / W 线框 / B PCB板 / K 占位盒 / G 网格 / R 重置相机 / H 窗口内帮助
 // ============================================================================
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
@@ -44,14 +44,17 @@ static const char* OBJ_VS = R"glsl(
 #version 330 core
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec3 aNor;
+layout(location=2) in vec3 aCol;
 uniform mat4 uVP;
 uniform mat4 uModel;
 out vec3 vNor;
 out vec3 vWorld;
+out vec3 vCol;
 void main() {
     vNor = mat3(uModel) * aNor;
     vec4 wp = uModel * vec4(aPos, 1.0);
     vWorld = wp.xyz;
+    vCol = aCol;
     gl_Position = uVP * wp;
 }
 )glsl";
@@ -60,11 +63,14 @@ static const char* OBJ_FS = R"glsl(
 #version 330 core
 in vec3 vNor;
 in vec3 vWorld;
+in vec3 vCol;
 uniform vec3 uColor;
 uniform vec3 uCamPos;
 uniform float uOpacity;
+uniform int uUseVertexColor;
 out vec4 FragColor;
 void main() {
+    vec3 base = (uUseVertexColor == 1) ? vCol : uColor;
     vec3 N = normalize(vNor);
     vec3 L = normalize(vec3(0.5, 0.9, 0.35));
     vec3 V = normalize(uCamPos - vWorld);
@@ -73,8 +79,8 @@ void main() {
     float spec = pow(max(dot(N, H), 0.0), 32.0);
     float hemi = 0.5 + 0.5 * N.y;
     vec3 amb = mix(vec3(0.16,0.14,0.12), vec3(0.36,0.40,0.46), hemi);
-    vec3 col = uColor * (amb + diff*0.85) + vec3(0.9,0.93,1.0)*spec*0.28;
-    col += uColor * 0.10 * max(dot(N, normalize(vec3(-0.6,0.2,-0.7))),0.0);
+    vec3 col = base * (amb + diff*0.85) + vec3(0.9,0.93,1.0)*spec*0.28;
+    col += base * 0.10 * max(dot(N, normalize(vec3(-0.6,0.2,-0.7))),0.0);
     col = col / (1.0 + col*0.25);
     FragColor = vec4(pow(clamp(col,0.0,1.0), vec3(1.0/2.2)), uOpacity);
 }
@@ -106,6 +112,7 @@ struct DrawObj {
     GLuint vao=0, vbo=0, ebo=0;
     size_t count=0;
     Vec3 color;
+    bool hasColor=false;       // 网格自带逐顶点颜色
     bool visible=true;
     bool wireframe=false;
     std::string name;
@@ -113,20 +120,23 @@ struct DrawObj {
 
 static void uploadMesh(DrawObj& d, const Mesh& m, Vec3 color) {
     if (d.vao) { glDeleteVertexArrays(1,&d.vao); glDeleteBuffers(1,&d.vbo); glDeleteBuffers(1,&d.ebo); }
-    d.vao=d.vbo=d.ebo=0; d.count=0; d.color=color;
+    d.vao=d.vbo=d.ebo=0; d.count=0; d.color=color; d.hasColor=m.hasColors();
     if (m.pos.empty()) return;
     std::vector<float> data;
-    data.reserve(m.pos.size()*6);
+    data.reserve(m.pos.size()*9);
     for (size_t i=0;i<m.pos.size();++i) {
         data.push_back(m.pos[i].x); data.push_back(m.pos[i].y); data.push_back(m.pos[i].z);
         data.push_back(m.nor[i].x); data.push_back(m.nor[i].y); data.push_back(m.nor[i].z);
+        Vec3 c=d.hasColor ? m.col[i] : Vec3(1,1,1);
+        data.push_back(c.x);    data.push_back(c.y);    data.push_back(c.z);
     }
     glGenVertexArrays(1,&d.vao); glGenBuffers(1,&d.vbo); glGenBuffers(1,&d.ebo);
     glBindVertexArray(d.vao);
     glBindBuffer(GL_ARRAY_BUFFER,d.vbo);
     glBufferData(GL_ARRAY_BUFFER,data.size()*sizeof(float),data.data(),GL_STATIC_DRAW);
-    glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,24,(void*)0);
-    glEnableVertexAttribArray(1); glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,24,(void*)12);
+    glEnableVertexAttribArray(0); glVertexAttribPointer(0,3,GL_FLOAT,GL_FALSE,36,(void*)0);
+    glEnableVertexAttribArray(1); glVertexAttribPointer(1,3,GL_FLOAT,GL_FALSE,36,(void*)12);
+    glEnableVertexAttribArray(2); glVertexAttribPointer(2,3,GL_FLOAT,GL_FALSE,36,(void*)24);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,d.ebo);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER,m.idx.size()*sizeof(uint32_t),m.idx.data(),GL_STATIC_DRAW);
     d.count=m.idx.size();
@@ -147,6 +157,7 @@ static CaseConfig gCfg;
 static Mesh gCaseMesh, gBoardMesh, gKeepoutMesh, gUserMesh;
 static DrawObj gCaseObj, gBoardObj, gKeepoutObj, gUserObj, gGridObj;
 static bool gShowBoard=true, gShowKeepout=false, gWireframe=false, gShowGrid=true;
+static bool gUseVertexColor=true;          // C 键切换：优先用 OBJ 顶点色 / MTL 材质色
 static bool gUserLoaded=false;
 static std::string gConfigPath="config.ini";
 static std::vector<std::string> gPendingModels;
@@ -195,7 +206,7 @@ static void updateInfo() {
            + "  |  "+std::to_string(gCaseMesh.triCount())+" 三角形";
     }
     gHud.setInfo(s);
-    gHud.setHint("F5 重建    S/E 导出    Ctrl+S 另存为    H 帮助");
+    gHud.setHint("F5 重建    S/E 导出    C 颜色    Ctrl+S 另存为    H 帮助");
 }
 
 static void resetCamera() {
@@ -250,9 +261,9 @@ static void rebuildCase() {
     buildCase(gCfg,gCaseMesh);
     buildBoard(gCfg,gBoardMesh);
     buildComponentBox(gCfg,gKeepoutMesh);
-    uploadMesh(gCaseObj,gCaseMesh,Vec3(0.68f,0.72f,0.78f));
-    uploadMesh(gBoardObj,gBoardMesh,Vec3(0.12f,0.48f,0.24f));
-    uploadMesh(gKeepoutObj,gKeepoutMesh,Vec3(0.95f,0.65f,0.15f));
+    uploadMesh(gCaseObj,gCaseMesh,gCfg.caseColor);
+    uploadMesh(gBoardObj,gBoardMesh,gCfg.boardColor);
+    uploadMesh(gKeepoutObj,gKeepoutMesh,gCfg.keepoutColor);
     setStatus("外壳已重建: "+std::to_string(gCaseMesh.triCount())+" 三角形",MsgKind::Ok);
     updateInfo();
 }
@@ -266,7 +277,7 @@ static void refreshUserView(bool resetCam) {
         mergeMesh(gUserMesh,gModels[gActiveModel].display);
     }
     gUserMesh.name="UserModel";
-    uploadMesh(gUserObj,gUserMesh,Vec3(0.35f,0.72f,0.92f));
+    uploadMesh(gUserObj,gUserMesh,gCfg.modelColor);
     gUserLoaded=!gModels.empty();
     if (resetCam) resetCamera();
     updateInfo();
@@ -294,12 +305,13 @@ static bool loadByExt(const std::string& path, Mesh& m, std::string& err) {
 static void openModelFiles(const std::vector<std::string>& paths) {
     std::vector<LoadedModel> loaded;
     size_t totalOrig=0, totalShown=0;
-    int simplifiedCount=0, failed=0;
+    int simplifiedCount=0, coloredCount=0, failed=0;
     for (const std::string& path : paths) {
         Mesh m; std::string err;
         if (!loadByExt(path,m,err)) {
             setStatus("加载失败: "+baseName(path)+" - "+err,MsgKind::Err); ++failed; continue;
         }
+        if (m.hasColors()) ++coloredCount;
         size_t orig=m.triCount();
         // 居中：XZ 对齐中心，底面贴 y=0
         Vec3 lo,hi; meshBounds(m,lo,hi);
@@ -341,6 +353,7 @@ static void openModelFiles(const std::vector<std::string>& paths) {
     std::string msg="已加载 "+std::to_string(gModels.size())+" 个文件，"
                   + std::to_string(totalOrig)+" → "+std::to_string(totalShown)+" 三角形";
     if (simplifiedCount>0) msg += "（"+std::to_string(simplifiedCount)+" 个已简化显示，导出仍用原始网格）";
+    if (coloredCount>0) msg += "；"+std::to_string(coloredCount)+" 个含颜色（按 C 切换）";
     if (failed>0) msg += "；"+std::to_string(failed)+" 个失败";
     setStatus(msg,MsgKind::Ok);
 }
@@ -432,7 +445,7 @@ static void help() {
         " S / E    快速导出 STL / OBJ\n"
         " Shift+S / Shift+E  分件导出底盒+顶盖\n"
         " Ctrl+S   另存为（自选文件名与格式）\n"
-        " W 线框 / B PCB板 / K 占位盒 / G 网格 / R 重置相机 / H 帮助\n"
+        " C 颜色开关 / W 线框 / B PCB板 / K 占位盒 / G 网格 / R 重置相机 / H 帮助\n"
         "========================\n\n");
 }
 
@@ -459,6 +472,10 @@ static void keyCB(GLFWwindow*,int key,int,int action,int mods) {
         case GLFW_KEY_B: gShowBoard=!gShowBoard; break;
         case GLFW_KEY_K: gShowKeepout=!gShowKeepout; break;
         case GLFW_KEY_G: gShowGrid=!gShowGrid; break;
+        case GLFW_KEY_C:
+            gUseVertexColor=!gUseVertexColor;
+            setStatus(std::string("顶点颜色显示: ")+(gUseVertexColor?"开（OBJ 顶点色 / MTL 材质色）":"关（使用统一颜色）"),MsgKind::Info);
+            break;
         case GLFW_KEY_R: resetCamera(); break;
         case GLFW_KEY_H: gHud.toggleHelp(); help(); break;
     }
@@ -474,7 +491,7 @@ static void buildGrid(DrawObj& g) {
         m.pos.push_back(Vec3(z,0,-S)); m.nor.push_back(Vec3(0,1,0));
         m.pos.push_back(Vec3(z,0, S)); m.nor.push_back(Vec3(0,1,0));
     }
-    uploadMesh(g,m,Vec3(0.30f,0.30f,0.32f));
+    uploadMesh(g,m,gCfg.gridColor);
     g.count=m.pos.size();   // 网格用 LINES 绘制
 }
 
@@ -511,6 +528,7 @@ int main(int argc, char** argv) {
     GLint uModel=glGetUniformLocation(prog,"uModel");
     GLint uColor=glGetUniformLocation(prog,"uColor");
     GLint uCamPos=glGetUniformLocation(prog,"uCamPos");
+    GLint uUseVertexColor=glGetUniformLocation(prog,"uUseVertexColor");
 
     if (!gHud.init()) std::fprintf(stderr,"[警告] 窗口内状态栏初始化失败，信息仍会输出到控制台\n");
 
@@ -551,12 +569,14 @@ int main(int argc, char** argv) {
 
         if (gWireframe) glPolygonMode(GL_FRONT_AND_BACK,GL_LINE);
         if (gShowGrid && !gWireframe) {
-            glUniform3f(uColor,0.30f,0.30f,0.32f);
+            glUniform1i(uUseVertexColor,0);
+            glUniform3f(uColor,gCfg.gridColor.x,gCfg.gridColor.y,gCfg.gridColor.z);
             glBindVertexArray(gGridObj.vao);
             glDrawArrays(GL_LINES,0,(GLsizei)gGridObj.count);
         }
         auto drawObj=[&](DrawObj& d){
             if (!d.visible || d.count==0) return;
+            glUniform1i(uUseVertexColor,(gUseVertexColor && d.hasColor)?1:0);
             glUniform3f(uColor,d.color.x,d.color.y,d.color.z);
             glBindVertexArray(d.vao);
             glDrawElements(GL_TRIANGLES,(GLsizei)d.count,GL_UNSIGNED_INT,nullptr);

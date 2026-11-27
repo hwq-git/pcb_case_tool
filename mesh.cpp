@@ -45,6 +45,15 @@ std::ofstream saveMeshFile(const std::string& path, std::ios_base::openmode mode
     return std::ofstream(path, mode);
 }
 
+// 颜色分量归一到 0..1：OBJ 顶点色/MTL Kd 常见写法是 0..1，
+// 也有建模工具写 0..255；按最大值自动判别，避免整片过曝。
+static Vec3 normColor(float r, float g, float b) {
+    float k = (std::max(r, std::max(g, b)) > 1.0f) ? 255.0f : 1.0f;
+    r/=k; g/=k; b/=k;
+    auto clamp01=[](float v){ return v<0.0f?0.0f:(v>1.0f?1.0f:v); };
+    return Vec3(clamp01(r), clamp01(g), clamp01(b));
+}
+
 // ---------- 基本几何体 ----------
 void Mesh::computeNormals() {
     nor.assign(pos.size(), Vec3(0,0,0));
@@ -249,9 +258,18 @@ void meshBounds(const Mesh& m, Vec3& lo, Vec3& hi) {
 
 void mergeMesh(Mesh& dst, const Mesh& src) {
     uint32_t base=(uint32_t)dst.pos.size();
+    // 只要有一方带颜色就给合并结果补颜色；缺色的一方填白，
+    // 保证 pos/nor/col 三者长度始终一致（着色器按同一 stride 读取）。
+    bool useCol = !dst.col.empty() || !src.col.empty();
+    if (useCol) dst.col.resize(base, Vec3(1,1,1));
     dst.pos.insert(dst.pos.end(), src.pos.begin(), src.pos.end());
     dst.nor.insert(dst.nor.end(), src.nor.begin(), src.nor.end());
     for (size_t i=0;i<src.idx.size();++i) dst.idx.push_back(base+src.idx[i]);
+    if (useCol) {
+        dst.col.resize(dst.pos.size(), Vec3(1,1,1));
+        size_t n=std::min(src.col.size(), src.pos.size());
+        for (size_t i=0;i<n;++i) dst.col[base+i]=src.col[i];
+    }
 }
 
 // 顶点聚类简化：把包围盒划成体素网格，同一体素内的顶点合并为一个（取平均位置）。
@@ -308,6 +326,7 @@ Mesh simplifyMesh(const Mesh& src, size_t maxTris) {
     out.pos.reserve(src.idx.size());
     out.nor.reserve(src.idx.size());
     out.idx.reserve(src.idx.size());
+    if (src.hasColors()) out.col.reserve(src.idx.size());
     for (size_t i=0;i<src.idx.size();i+=3) {
         uint32_t a=remap[src.idx[i]], b=remap[src.idx[i+1]], c=remap[src.idx[i+2]];
         if (a==b || b==c || a==c) continue;  // 退化面丢弃
@@ -316,6 +335,11 @@ Mesh simplifyMesh(const Mesh& src, size_t maxTris) {
         uint32_t base=(uint32_t)out.pos.size();
         out.pos.push_back(pa); out.pos.push_back(pb); out.pos.push_back(pc);
         out.nor.push_back(n);  out.nor.push_back(n);  out.nor.push_back(n);
+        // 简化后仍保留颜色：取三角形三个顶点色的均值，逐面写入
+        if (src.hasColors()) {
+            Vec3 fc=(src.col[a]+src.col[b]+src.col[c])*(1.0f/3.0f);
+            out.col.push_back(fc); out.col.push_back(fc); out.col.push_back(fc);
+        }
         out.idx.push_back(base); out.idx.push_back(base+1); out.idx.push_back(base+2);
     }
     return out;
@@ -403,19 +427,61 @@ bool saveSTL(const std::string& path, const Mesh& m, std::string* err) {
 }
 
 // ---------- OBJ ----------
+// 只读 mtllib 中的 newmtl / Kd，不引入材质库依赖。
+// 路径相对 OBJ 所在目录，并走宽字符通道以支持中文目录。
+static void loadMTLFile(const std::string& path, std::unordered_map<std::string,Vec3>& mats) {
+    std::ifstream f=openMeshFile(path,std::ios::in);
+    if (!f) return;
+    std::string cur, line;
+    while (std::getline(f,line)) {
+        std::istringstream is(line);
+        std::string kw; is>>kw;
+        if (kw=="newmtl") { is>>cur; }
+        else if (kw=="Kd" && !cur.empty()) {
+            float r,g,b;
+            if (is>>r>>g>>b) mats[cur]=normColor(r,g,b);
+        }
+    }
+}
+
 bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
     out.clear();
     std::ifstream f = openMeshFile(path, std::ios::in);
     if (!f) { if(err) *err="无法打开文件: "+path; return false; }
-    std::vector<Vec3> vp, vn;
+    std::vector<Vec3> vp, vn, vc;
+    std::vector<char> hasVC;
+    std::unordered_map<std::string,Vec3> mats;
+    Vec3 faceCol(1,1,1);
+    bool anyCol=false;
     int faceLines = 0;
     std::string line;
     while (std::getline(f,line)) {
         if (line.empty()||line[0]=='#') continue;
         std::istringstream is(line);
         std::string kw; is>>kw;
-        if (kw=="v") { float x,y,z; if(is>>x>>y>>z) vp.push_back(Vec3(x,y,z)); }
+        if (kw=="v") {
+            float x,y,z;
+            if (is>>x>>y>>z) {
+                vp.push_back(Vec3(x,y,z));
+                // OBJ 扩展写法 "v x y z r g b"；缺颜色时填白
+                float r,g,b;
+                if (is>>r>>g>>b) { vc.push_back(normColor(r,g,b)); hasVC.push_back(1); anyCol=true; }
+                else             { vc.push_back(Vec3(1,1,1));      hasVC.push_back(0); }
+            }
+        }
         else if (kw=="vn") { float x,y,z; if(is>>x>>y>>z) vn.push_back(Vec3(x,y,z)); }
+        else if (kw=="mtllib") {
+            std::string lib;
+            size_t slash=path.find_last_of("\\/");
+            std::string dir=(slash==std::string::npos)?"":path.substr(0,slash+1);
+            while (is>>lib) loadMTLFile(dir+lib,mats);
+        }
+        else if (kw=="usemtl") {
+            std::string name; is>>name;
+            std::unordered_map<std::string,Vec3>::iterator it=mats.find(name);
+            faceCol = (it==mats.end()) ? Vec3(1,1,1) : it->second;
+            if (it!=mats.end()) anyCol=true;
+        }
         else if (kw=="f") {
             ++faceLines;
             std::vector<int> vi, ni;
@@ -446,7 +512,13 @@ bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
                 bool hasN = (ntr[0]>=0 && ntr[1]>=0 && ntr[2]>=0
                           && ntr[0]<(int)vn.size() && ntr[1]<(int)vn.size() && ntr[2]<(int)vn.size());
                 uint32_t base=(uint32_t)out.pos.size();
-                for (int j=0;j<3;++j) out.pos.push_back(vp[tri[j]]);
+                for (int j=0;j<3;++j) {
+                    out.pos.push_back(vp[tri[j]]);
+                    // 顶点色优先，否则用当前 usemtl 的 Kd
+                    Vec3 c=faceCol;
+                    if (tri[j]>=0 && tri[j]<(int)hasVC.size() && hasVC[tri[j]]) c=vc[tri[j]];
+                    out.col.push_back(c);
+                }
                 if (hasN) {
                     for (int j=0;j<3;++j) out.nor.push_back(vn[ntr[j]]);
                 } else {
@@ -467,6 +539,8 @@ bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
         }
         return false;
     }
+    // 没有颜色信息时清空，让查看器回退到配置里的统一颜色
+    if (!anyCol) out.col.clear();
     out.name="OBJ";
     return true;
 }
@@ -478,10 +552,16 @@ bool saveOBJ(const std::string& path, const Mesh& m, std::string* err) {
     std::ofstream f = saveMeshFile(path, std::ios::out);
     if (!f) { if(err) *err="无法写入: "+path; return false; }
     f << std::setprecision(9);
+    bool withColor=m.hasColors();
     f << "# PCB Case Tool - generated\n";
+    if (withColor) f << "# vertex colors: v x y z r g b (0..1)\n";
     f << "o " << (m.name.empty()?std::string("mesh"):m.name) << "\n";
-    for (size_t i=0;i<m.pos.size();++i)
-        f << "v " << m.pos[i].x << " " << m.pos[i].y << " " << m.pos[i].z << "\n";
+    for (size_t i=0;i<m.pos.size();++i) {
+        f << "v " << m.pos[i].x << " " << m.pos[i].y << " " << m.pos[i].z;
+        if (withColor)
+            f << " " << m.col[i].x << " " << m.col[i].y << " " << m.col[i].z;
+        f << "\n";
+    }
     for (size_t i=0;i<m.nor.size();++i)
         f << "vn " << m.nor[i].x << " " << m.nor[i].y << " " << m.nor[i].z << "\n";
     // 用 v//vn 写法：索引从 1 开始，法线与顶点一一对应，本项目的 loadOBJ 可直接回读

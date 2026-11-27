@@ -13,11 +13,15 @@ std::ofstream saveMeshFile(const std::string& path, std::ios_base::openmode mode
 struct Mesh {
     std::vector<Vec3> pos;
     std::vector<Vec3> nor;
+    // 可选逐顶点颜色（0..1）。为空表示整件用统一颜色；
+    // 非空时长度必须与 pos 一致，由 OBJ 顶点色 / MTL 材质色或导出回读填充。
+    std::vector<Vec3> col;
     std::vector<uint32_t> idx;
     std::string name;
 
-    void clear() { pos.clear(); nor.clear(); idx.clear(); name.clear(); }
+    void clear() { pos.clear(); nor.clear(); col.clear(); idx.clear(); name.clear(); }
     size_t triCount() const { return idx.size()/3; }
+    bool hasColors() const { return !col.empty() && col.size()==pos.size(); }
 
     void computeNormals();
     // 轴对齐盒子（24 顶点 / 36 索引，每面独立法线）

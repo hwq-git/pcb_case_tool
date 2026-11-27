@@ -188,7 +188,7 @@ void Hud::rebuild(int fbW,int fbH) {
     m_bottom=panel(makePanelTexture(fbW,botH,BG,bl),0,fbH-botH,fbW,botH,true);
 
     // ---- 帮助面板 ----
-    const int hw=520, hh=344;
+    const int hw=520, hh=366;
     int hx=std::max(0,(fbW-hw)/2), hy=std::max(topH,(fbH-hh)/2);
     std::vector<HudLine> hl;
     hl.push_back(HudLine{"PCB Case Tool — 快捷键",HI,16,8,hw-32,30,17,true,false});
@@ -202,6 +202,7 @@ void Hud::rebuild(int fbW,int fbH) {
         "S    快速导出 STL     E  快速导出 OBJ",
         "Shift+S / Shift+E   分件导出底盒 + 顶盖",
         "Ctrl+S  另存为：自选文件名与 STL/OBJ 格式",
+        "C    顶点颜色开关（OBJ 顶点色 / MTL Kd，关闭则用统一颜色）",
         "W 线框   B PCB 板   K 占位盒   G 网格   R 重置相机",
         "H    显示 / 隐藏本帮助",
         "",

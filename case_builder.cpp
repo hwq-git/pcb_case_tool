@@ -61,6 +61,28 @@ static Profile makePolyProfile(const std::vector<float>& nums, size_t from) {
     return p;
 }
 
+// 颜色支持两种写法：#RRGGBB 或 r,g,b（0..1 或 0..255）
+static bool parseColor(const std::string& s, Vec3& out) {
+    std::string v=trim(s);
+    if (!v.empty() && v[0]=='#') {
+        if (v.size()!=7) return false;
+        float c[3];
+        for (int i=0;i<3;++i) {
+            char h[3]={v[1+i*2],v[2+i*2],0};
+            if (!std::isxdigit((unsigned char)h[0]) || !std::isxdigit((unsigned char)h[1])) return false;
+            c[i]=(float)std::strtol(h,nullptr,16)/255.0f;
+        }
+        out=Vec3(c[0],c[1],c[2]);
+        return true;
+    }
+    std::vector<float> nums;
+    if (!parseFloatList(v,nums,3)) return false;
+    float k=(std::max(nums[0],std::max(nums[1],nums[2]))>1.0f)?255.0f:1.0f;
+    auto cl=[](float x){ return x<0.0f?0.0f:(x>1.0f?1.0f:x); };
+    out=Vec3(cl(nums[0]/k),cl(nums[1]/k),cl(nums[2]/k));
+    return true;
+}
+
 static void pushWallOpening(CaseConfig& cfg, int face, const Profile& p) {
     if (face<0 || face>3 || p.pts.size()<3) return;
     WallOpening o; o.face=face; o.profile=p;
@@ -75,8 +97,19 @@ bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
     int lineNo=0;
     while (std::getline(f,line)) {
         ++lineNo;
+        // '#' 一般是注释，但 #RRGGBB 是合法颜色值：后随 6 位十六进制时不要当成注释
         size_t c=line.find_first_of("#;");
-        if (c!=std::string::npos) line=line.substr(0,c);
+        while (c!=std::string::npos) {
+            bool hexColor=false;
+            if (line[c]=='#' && c+6<line.size()) {
+                hexColor=true;
+                for (int i=1;i<=6;++i)
+                    if (!std::isxdigit((unsigned char)line[c+i])) { hexColor=false; break; }
+            }
+            if (hexColor) { c=line.find_first_of("#;",c+1); continue; }
+            line=line.substr(0,c);
+            break;
+        }
         line=trim(line);
         if (line.empty()) continue;
         size_t eq=line.find('=');
@@ -98,6 +131,12 @@ bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
         else if (key=="posts_enabled"){ parseFloatList(val,nums,1); cfg.postsEnabled=nums[0]>0.5f; }
         else if (key=="post_outer_r") { parseFloatList(val,nums,1); cfg.postR=nums[0]; }
         else if (key=="post_hole_r")  { parseFloatList(val,nums,1); cfg.postHoleR=nums[0]; }
+        // ---- 渲染颜色 ----
+        else if (key=="case_color")    { Vec3 c; if(parseColor(val,c)) cfg.caseColor=c; }
+        else if (key=="board_color")   { Vec3 c; if(parseColor(val,c)) cfg.boardColor=c; }
+        else if (key=="keepout_color") { Vec3 c; if(parseColor(val,c)) cfg.keepoutColor=c; }
+        else if (key=="model_color")   { Vec3 c; if(parseColor(val,c)) cfg.modelColor=c; }
+        else if (key=="grid_color")    { Vec3 c; if(parseColor(val,c)) cfg.gridColor=c; }
         // ---- 形状预设参数 ----
         else if (key=="shape")         { cfg.shape=val; for(char& ch:cfg.shape) ch=(char)std::tolower((unsigned char)ch); }
         else if (key=="radius")        { if(parseFloatList(val,nums,1)&&!nums.empty()) cfg.radius=nums[0]; }

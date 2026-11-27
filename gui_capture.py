@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """GUI 实拍工具：启动 pcb_case.exe，模拟按键/拖放，用 GDI 截屏写 PNG（无 PIL 依赖）。
 用法: python gui_capture.py <输出目录> [场景名...]
-场景: default / help / export / round_cutout / round_slot / multi
+场景: default / help / export / round_cutout / round_slot / multi / color_case / color_mtl / color_vc
 """
 import ctypes
 import os
@@ -259,7 +259,8 @@ class App:
 
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "gui_shots")
-    scenes = sys.argv[2:] or ["default", "help", "export", "round_cutout", "round_slot", "multi", "saveas"]
+    scenes = sys.argv[2:] or ["default", "help", "export", "round_cutout", "round_slot", "multi", "saveas",
+                              "color_case", "color_mtl", "color_vc"]
     os.makedirs(out, exist_ok=True)
 
     for scene in scenes:
@@ -270,6 +271,12 @@ def main():
             app = App(["config_round_cutout.ini"])
         elif scene == "round_slot":
             app = App(["config_round_slot.ini"])
+        elif scene == "color_case":
+            app = App(["config_colors.ini"])
+        elif scene == "color_mtl":
+            app = App(["test_color_model.obj"])
+        elif scene == "color_vc":
+            app = App(["test_vertex_color.obj"])
         else:
             raise ValueError("未知场景 " + scene)
         try:
@@ -290,6 +297,11 @@ def main():
                     print("  %-20s %s" % (name, os.path.getsize(p) if os.path.exists(p) else "缺失!"))
             elif scene in ("round_cutout", "round_slot"):
                 app.shot(os.path.join(out, "shot_%s.png" % scene))
+            elif scene in ("color_case", "color_mtl", "color_vc"):
+                app.shot(os.path.join(out, "shot_%s.png" % scene))
+                if scene != "color_case":
+                    key(0x43)   # C：关闭顶点颜色，拍一张对照图
+                    app.shot(os.path.join(out, "shot_%s_off.png" % scene))
             elif scene == "multi":
                 # 先造出几个可拖入的模型文件
                 key(0x53)

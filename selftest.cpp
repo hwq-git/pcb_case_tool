@@ -96,7 +96,7 @@ int main() {
     const char* configs[] = {
         "config.ini", "config_sphere.ini", "config_ellipsoid.ini", "config_keycap.ini",
         "config_laptop_a.ini", "config_laptop_b.ini", "config_laptop_c.ini", "config_laptop_d.ini",
-        "config_round_cutout.ini", "config_round_slot.ini"
+        "config_round_cutout.ini", "config_round_slot.ini", "config_colors.ini"
     };
     const int nCfg=(int)(sizeof(configs)/sizeof(configs[0]));
     const char* tmpSTL="selftest_tmp.stl";
@@ -209,6 +209,85 @@ int main() {
         Mesh m; buildCase(CaseConfig(),m);
         bool rejected=!saveMeshAuto("selftest_tmp.xyz",m,&err);
         ok(rejected && err.find("未知导出格式")!=std::string::npos, "未知扩展名导出被正确拒绝");
+    }
+
+    std::printf("\n[5] 颜色渲染数据链路（配置 / MTL / 顶点色 / 导出回读）\n");
+    {
+        const char* tmpIni="selftest_color.ini";
+        std::ofstream f=saveMeshFile(tmpIni,std::ios::out);
+        f << "case_color = #ff8000\nboard_color = 25, 150, 75\nmodel_color = 0.1, 0.2, 0.3\n";
+        f.close();
+        std::string err;
+        CaseConfig cfg; bool loaded=loadConfig(tmpIni,cfg,&err);
+        ok(loaded, "颜色配置解析成功");
+        if (loaded) {
+            ok(std::fabs(cfg.caseColor.x-1.0f)<1e-5f && cfg.caseColor.z<1e-5f
+               && std::fabs(cfg.caseColor.y-128.0f/255.0f)<1e-4f, "#RRGGBB 解析为 0..1");
+            ok(cfg.boardColor.x>0.09f && cfg.boardColor.x<0.11f
+               && cfg.boardColor.y>0.58f && cfg.boardColor.y<0.60f, "0..255 三元组按比例归一化");
+            ok(std::fabs(cfg.modelColor.x-0.1f)<1e-5f, "0..1 三元组原样保留");
+        }
+        removeFile(tmpIni);
+    }
+    {
+        std::string err;
+        Mesh m;
+        bool loaded=loadOBJ("test_color_model.obj",m,&err);
+        ok(loaded, "MTL 演示模型加载成功");
+        if (loaded) {
+            ok(m.hasColors() && m.col.size()==m.pos.size(), "MTL Kd 生成逐顶点颜色");
+            int red=0, teal=0;
+            for (size_t i=0;i<m.col.size();++i) {
+                if (m.col[i].x>0.8f && m.col[i].y<0.3f) ++red;
+                if (m.col[i].x<0.3f && m.col[i].y>0.7f) ++teal;
+            }
+            ok(red>0 && teal>0, "Ruby / Teal 两种材质颜色都进入网格");
+
+            Mesh plain;
+            bool plainOk=loadOBJ("test_model.obj",plain,&err);
+            ok(plainOk && !plain.hasColors(), "无颜色 OBJ 保持空 col（回退统一颜色）");
+            Mesh merged; mergeMesh(merged,m); mergeMesh(merged,plain);
+            ok(merged.hasColors() && merged.col.size()==merged.pos.size(), "彩色+无色合并后数组长度一致");
+            size_t saved=m.col.size();
+            bool allWhite=merged.col.size()>saved;
+            for (size_t i=saved;i<merged.col.size();++i) {
+                const Vec3& c=merged.col[i];
+                if (std::fabs(c.x-1.0f)>1e-6f || std::fabs(c.y-1.0f)>1e-6f || std::fabs(c.z-1.0f)>1e-6f)
+                    allWhite=false;
+            }
+            ok(allWhite,"合并时无色部分补白");
+
+            Mesh simp=simplifyMesh(m,2);
+            ok(simp.hasColors() && simp.col.size()==simp.pos.size(), "简化后仍保留逐面颜色");
+
+            bool wrote=saveOBJ(tmpOBJ,m,&err);
+            Mesh back; bool read=wrote && loadOBJ(tmpOBJ,back,&err);
+            bool same=read && back.col.size()==m.col.size();
+            if (same) for (size_t i=0;i<m.col.size();++i) {
+                if (std::fabs(back.col[i].x-m.col[i].x)>1e-5f
+                 || std::fabs(back.col[i].y-m.col[i].y)>1e-5f
+                 || std::fabs(back.col[i].z-m.col[i].z)>1e-5f) { same=false; break; }
+            }
+            ok(same, "OBJ 颜色导出 / 回读一致");
+        }
+    }
+    {
+        std::string err; Mesh m;
+        bool loaded=loadOBJ("test_vertex_color.obj",m,&err);
+        ok(loaded && m.hasColors(), "OBJ 顶点色扩展 v x y z r g b 解析成功");
+        if (loaded && m.hasColors())
+            ok(std::fabs(m.col[0].x-1.0f)<1e-5f && std::fabs(m.col[0].y-0.9f)<1e-5f, "顶点色数值正确");
+    }
+    {
+        const char* tmpVC="selftest_vc255.obj";
+        std::ofstream f=saveMeshFile(tmpVC,std::ios::out);
+        f << "v 0 0 0 255 128 0\nv 1 0 0 255 128 0\nv 0 1 0 255 128 0\nf 1 2 3\n";
+        f.close();
+        std::string err; Mesh m;
+        bool loaded=loadOBJ(tmpVC,m,&err);
+        ok(loaded && m.hasColors() && std::fabs(m.col[0].y-128.0f/255.0f)<1e-4f,
+           "0..255 顶点色自动归一化");
+        removeFile(tmpVC);
     }
 
     removeFile(tmpSTL);

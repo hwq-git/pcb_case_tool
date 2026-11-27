@@ -12,6 +12,7 @@ model_export.obj
 selftest_tmp.*
 selftest_*.obj
 gui_shots/
+gui_shots_color/
 gui_extra.obj
 my_custom_name.obj
 *.log

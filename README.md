@@ -6,6 +6,7 @@
 - 窗口内自带状态栏与消息历史，不开控制台也能看到加载结果、报错和导出结果（按 **H** 看窗口内帮助）。
 - 侧壁与平板支持**矩形 / 圆形 / 椭圆 / 任意多边形**开孔，不依赖 CSG 库。
 - 支持多文件拖放并排查看、单个/全部切换、整体或分件导出、另存为自定义文件名。
+- **颜色渲染**：OBJ 顶点色（`v x y z r g b`）与 MTL `Kd` 材质色可直接显示；外壳/板子/模型/网格颜色也能在 ini 里配置，按 **C** 一键切换。
 
 纯 C++11（无第三方 UI 库，HUD 用 Windows GDI 生成文字纹理），复用自 `blackhole_simulation` 的 Vec3/Mat4 与轨道相机。
 在 i3-2370M + Intel HD 3000 老机器上通过 Mesa llvmpipe 软件渲染流畅运行。
@@ -13,7 +14,7 @@
 ## 快速开始
 
 ```bash
-# 编译（会自动跑一遍 76 项无头回归自检）
+# 编译（会自动跑一遍 97 项无头回归自检）
 ./build_mingw.sh
 
 # 运行（llvmpipe 软件渲染，必须走这个脚本）
@@ -42,6 +43,7 @@
 | **S** / **E** | 快速导出 STL / OBJ；查看模式下导出**未简化的导入模型** |
 | **Shift+S** / **Shift+E** | 分件导出 `case_bottom` + `case_lid`（STL / OBJ） |
 | **Ctrl+S** | 另存为：自选文件名与 `.stl` / `.obj` 格式 |
+| **C** | 顶点颜色开关：开=用 OBJ 顶点色 / MTL 材质色，关=统一颜色 |
 | W / B / K / G / R | 线框 / PCB 板 / 元件占位盒 / 地面网格 / 重置相机 |
 | **H** | 显示或隐藏窗口内帮助面板 |
 
@@ -97,7 +99,17 @@ poly_slot      = 40,-30, 70,-30, 85,0, 70,30, 40,30, 25,0   # 六边形孔
 slot           = 0, 50, 60, 12           # 平板矩形槽（旧语法，继续支持）
 ```
 
-完整示例见 `config_round_cutout.ini` / `config_round_slot.ini`，参数详解见 **TUTORIAL.md**。
+颜色配置（可选，F5 生效；`r,g,b` 可写 0..1 或 0..255）：
+
+```ini
+case_color    = #7B61FF      # 外壳
+board_color   = #16A34A      # PCB 板
+keepout_color = #F59E0B      # 元件占位盒
+model_color   = #38BDF8      # 导入模型（模型自带颜色时以模型为准）
+grid_color    = #3F3F52      # 地面网格
+```
+
+完整示例见 `config_round_cutout.ini` / `config_round_slot.ini` / `config_colors.ini`，参数详解见 **TUTORIAL.md**。
 
 坐标系：板子中心为原点，X 向右、Z 向前、Y 向上。所有尺寸单位 mm，导出的 STL 无需缩放。
 
@@ -111,24 +123,31 @@ slot           = 0, 50, 60, 12           # 平板矩形槽（旧语法，继续�
 | `keycap` | 键盘按钮（四棱台） | `config_keycap.ini` |
 | `plate` | 带开孔的平板 | `config_laptop_a/b/c/d.ini`、`config_round_slot.ini` |
 
+## 颜色渲染
+
+- **导入模型**：读取 OBJ 的 `v x y z r g b` 顶点色（0..1 或 0..255 自动判别）；若没有顶点色，则读取同目录 `.mtl` 中 `usemtl` 对应的 `Kd`。按 **C** 可在「模型颜色」和 ini 统一颜色之间切换。
+- **自建几何**：五种形状、PCB 板、占位盒、地面网格的颜色来自 ini（见上节）；未配置时用程序默认配色。
+- **导出**：OBJ 会把颜色写成 `v x y z r g b` 扩展语法，本工具回读无损；STL 格式不携带颜色。
+- **演示**：`./run.sh config_colors.ini`（彩色外壳），或把 `test_color_model.obj`（MTL 材质色）、`test_vertex_color.obj`（顶点色）拖进窗口。
+
 ## 预览
 
-| 窗口内状态栏 | 侧壁圆/三角孔 | 平板圆/六边形孔 |
-|---|---|---|
-| ![状态栏](preview_status_bar.png) | ![侧壁轮廓孔](preview_round_cutout.png) | ![平板轮廓孔](preview_round_slot.png) |
+| 窗口内状态栏 | 侧壁圆/三角孔 | 平板圆/六边形孔 | 颜色渲染 |
+|---|---|---|---|
+| ![状态栏](preview_status_bar.png) | ![侧壁轮廓孔](preview_round_cutout.png) | ![平板轮廓孔](preview_round_slot.png) | ![MTL 材质色](preview_color.png) |
 
 ## 实现要点
 
 - **轮廓条带化开孔**：把每个开孔轮廓按顶点 u 坐标切成竖条，条内孔上下边界是直线段，据此生成带斜面的六面体墙段。圆孔得到的是多边形棱柱孔壁（不是阶梯），全程零外部几何依赖。
 - **窗口内 HUD**：Windows GDI 画中文文字到 32bpp DIB，整块上传为 OpenGL 纹理，用屏幕空间 quad 叠加；不引入字体文件或 UI 库。
 - **分件生成**：`buildCaseParts()` 分别产出底盒与顶盖，整体导出就是二者合并。
-- **索引网格**：统一的顶点/法线 + 三角形索引；STL 二进制/ASCII 载入，OBJ 支持 `v/vt/vn`、四边形三角化、负索引、UTF-8 BOM/CRLF。
+- **索引网格**：统一的顶点/法线/可选颜色 + 三角形索引；STL 二进制/ASCII 载入，OBJ 支持 `v/vt/vn`、四边形三角化、负索引、UTF-8 BOM/CRLF、顶点色与 MTL `Kd`。颜色作为 location=2 的顶点属性进入同一个 Blinn-Phong 着色器，无材质库依赖。
 - **大模型自动简化**：超 4 万面用顶点聚类简化**仅用于显示**；导出导入模型时写回的是未简化的原始网格。
 
 ## 回归自检与实拍
 
 ```bash
-./build/selftest.exe              # 76 项：配置、绕序、开孔射线验证、STL/OBJ 回读、分件一致性、中文路径
+./build/selftest.exe              # 97 项：配置、绕序、开孔射线验证、STL/OBJ 回读、分件一致性、中文路径
 python gui_capture.py gui_shots   # 启动窗口、模拟按键/多文件拖放/另存为，逐场景截 PNG
 ```
 
@@ -140,7 +159,8 @@ python gui_capture.py gui_shots   # 启动窗口、模拟按键/多文件拖放/
 - 轮廓按竖直线截面取外包区间，适合凸轮廓；凹多边形会被填平凹陷处。
 - 分段墙在相邻段之间仍有少量共面/内部重叠面，介意就用 Meshmixer / Netfabb 修复。
 - 开孔超出墙面范围会自动裁剪；`keycap` 仍是四棱台，无圆角、无碗形顶面。
-- 查看器**不编辑导入的网格**：无选择、无变换、无网格修复、无测量；渲染只有单色 Blinn-Phong，材质/纹理/顶点色会被丢弃。
+- 查看器**不编辑导入的网格**：无选择、无变换、无网格修复、无测量；渲染是单方向光 Blinn-Phong，支持顶点色 / MTL `Kd`，但**不支持贴图、法线贴图、镜面反射贴图等完整 MTL 材质**。
+- 颜色按顶点存储：多模型合并时缺色的一方补白；大网格简化后颜色按三角形取均值。STL 不携带颜色。
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅。
 - **GUI 参数编辑面板仍未提供**：改参数依旧是「改 ini → 按 F5」；这是有意保留的设计。
 

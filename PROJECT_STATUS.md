@@ -1,8 +1,8 @@
 # PCB Case Tool — 项目状态与交接
 
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
-> **更新时间**：2026-11-26 15:35（本轮补齐 4.1 中除「GUI 参数编辑」外的全部 6 项）
-> **Git HEAD**：`f11ea9c`；本轮改动**尚未提交**，工作区有新增/修改文件
+> **更新时间**：2026-11-27（新增颜色渲染：OBJ 顶点色 / MTL Kd / ini 配色；自检扩到 97 项）
+> **Git 状态**：`4108443` 为上一批 HUD/开孔/导出/自检改动；颜色渲染作为紧接着的本地提交
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
@@ -53,7 +53,7 @@ cd pcb_case_tool
 ./run.sh config_sphere.ini        # 指定配置启动
 ./run.sh "D:/中文路径/模型.obj"   # 命令行直接打开 3D 模型
 ./run.sh a.stl b.obj              # 一次打开多个模型（并排显示）
-./build/selftest.exe              # 单独跑 76 项回归自检
+./build/selftest.exe              # 单独跑 97 项回归自检
 python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另存为）
 ```
 
@@ -123,9 +123,23 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 | OBJ 导出 | `saveOBJ`（`v` / `vn` / `f a//a`）+ `saveMeshAuto` 按扩展名分派 | 12 份配置 STL/OBJ 导出回读面数一致；未知扩展名被拒绝 |
 | 多文件拖放 | `dropCB` 遍历全部路径；模型列表沿 X 并排，`[` `]` 切换单件、`A` 显示全部、命令行也支持多个模型 | 实拍「已加载 3 个文件，672 → 672 三角形」并排 3 个模型；`]` 切换到 `模型 1/3` |
 
-配套交付：`selftest.cpp`（76 项无头回归自检，接入 `build_mingw.sh`，失败即中断构建）、
+配套交付：`selftest.cpp`（97 项无头回归自检，接入 `build_mingw.sh`，失败即中断构建）、
 `gui_capture.py`（ctypes + GDI 实拍，模拟按键 / 多文件拖放 / 另存为）、
 `config_round_cutout.ini` / `config_round_slot.ini`、3 张新预览图、README/TUTORIAL 全面更新。
+
+### 3.7 颜色渲染（2026-11-27 新增，编译 + 97 自检 + GUI 实拍通过）
+
+| 能力 | 实现位置 | 验证 |
+|---|---|---|
+| OBJ 顶点色 `v x y z r g b` | `mesh.cpp / loadOBJ`：0..1 与 0..255 自动判别；颜色进 `Mesh::col` | `test_vertex_color.obj` 实拍彩色渐变；自检数值与归一化 |
+| MTL `Kd` / `usemtl` | `loadOBJ` 内只读同目录 `.mtl` 的 `newmtl`/`Kd`，顶点色优先 | `test_color_model.obj` 实拍上半红/下半青；按 C 后变统一蓝色 |
+| ini 配置颜色 | `CaseConfig` 5 个颜色字段 + `parseColor`（`#RRGGBB` / `r,g,b`），F5 生效 | `config_colors.ini` 实拍紫色外壳、绿色板子从开孔露出 |
+| 着色器与合并/简化 | location=2 颜色属性、stride 36；`uUseVertexColor` 开关；`mergeMesh` 缺色补白、`simplifyMesh` 逐面均值 | 97 项自检含数组长度、导出回读、简化保色；GUI 截图对比 |
+| OBJ 颜色导出 | `saveOBJ` 写扩展语法 `v x y z r g b`，回读无损；STL 不携带颜色 | 自检导出→回读逐分量一致 |
+
+操作：**C** 切换顶点颜色开/关；顶部提示条已显示 `C 颜色`。
+已实拍截图：`gui_shots_color/shot_color_case.png`、`shot_color_mtl.png` / `_off.png`、`shot_color_vc.png` / `_off.png`；
+根目录 `preview_color.png` 取其中 MTL 彩色图。
 
 ---
 
@@ -150,7 +164,7 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 - `keycap` 是四棱台近似，**无圆角、无碗形顶面**
 - 安装柱只能是固定圆柱 / 圆环柱，不支持异形
 - 查看器**不编辑导入的网格**：无选择、无变换、无网格修复、无测量
-- 渲染只有单色 Blinn-Phong，**无材质 / 纹理 / MTL / 顶点色**；导入模型的颜色信息全部丢弃
+- 渲染是单方向光 Blinn-Phong：**支持顶点色 / MTL `Kd`，不支持贴图 / 法线贴图 / 完整 MTL 材质**；STL 无颜色信息
 - 简化阈值硬编码 `MAX_TRIS = 40000`（`main.cpp`）；简化结果**仅用于显示**，导出导入模型时写回未简化的原始网格
 - HUD 依赖 Windows GDI（`gdi32`）与 comdlg32（`file_dialog.cpp` 有非 Windows 的空实现，但GL 主程序本就只跑 Windows）
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅
@@ -189,6 +203,8 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 | 自检残留 `selftest_中文.obj` | 文件用宽字符 API 创建，却用 CRT `std::remove`（按 GBK 解释 UTF-8 路径）删除，删不掉 | `selftest.cpp` 加 `removeFile()`，Windows 下走 `DeleteFileW` |
 | 另存为自动化改不了文件名 | comdlg32 有内部文件名缓存，`SetWindowTextW(Edit)` 不同步；新式对话框还可能没有 Edit 子控件 | 把完整路径放剪贴板，用 `Ctrl+V` + Enter |
 | 模拟快捷键不生效 | GLFW 从 `GetKeyState` 读修饰键，`PostMessage` 不改变全局按键状态 | 用 `keybd_event` 真实按下 Ctrl / Shift |
+| `#RRGGBB` 配置读出来总是默认色 | `loadConfig` 用 `find_first_of("#;")` 去注释，把颜色值也截掉 | `case_builder.cpp`：后随 6 位十六进制的 `#` 不视为注释 |
+| C 键切换后颜色无变化（非彩色模型） | 该网格没有自带颜色，`uUseVertexColor=0` 与 `=1` 都回退到统一色 | 预期行为；用 `test_color_model.obj` / `test_vertex_color.obj` 验证 |
 
 **排查思路上最有价值的两条**：
 1. 路径编码问题用**对照实验**定位：同一文件 UTF-8 中文路径失败 / 复制到英文路径成功 → 与解析器无关。
@@ -207,7 +223,8 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 | `48c9636` | 查看模式隔离 + 构建脚本静默复制失败修复 |
 | `5907278` | 中文路径加载修复 + 大模型自动简化 + 命令行打开模型 |
 | `f11ea9c` | 添加项目状态与交接文档 PROJECT_STATUS.md |
-| （未提交） | 本轮：HUD 状态栏 / 轮廓开孔 / 分件与 OBJ 导出 / 多文件拖放 / 另存为 / selftest 与实拍脚本 |
+| `4108443` | 补齐 HUD / 轮廓开孔 / 分件与 OBJ 导出 / 多文件拖放 / 另存为 / selftest 与实拍脚本 |
+| 下一提交 | 颜色渲染（OBJ 顶点色 / MTL Kd / ini 配色 / C 切换 / 97 项自检 / 实拍） |
 
 ---
 
@@ -218,13 +235,15 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 - **GUI 实拍**：`python gui_capture.py gui_shots`（ctypes 枚举窗口 → GDI `BitBlt`/`GetDIBits` → 纯 Python zlib 写 PNG，无 PIL），脚本会模拟按键、`WM_DROPFILES` 多文件拖放、另存为对话框。启动 exe 时要用**项目根目录的绝对路径**（DLL 都在那里）并设 `GALLIUM_DRIVER=llvmpipe`。
 - **拖放模拟**：`PostMessageW(WM_DROPFILES=0x0233)` + `GlobalAlloc/GlobalLock`；ctypes 必须显式设 `restype/argtypes` 为 `c_void_p`，否则 64 位句柄被截断。
 - **射线验证开孔**：Möller–Trumbore 求交，检查孔中心处厚度区间内无面、非开孔区有面（比肉眼看截图可靠）。
-- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`；也可单独跑 `./build/selftest.exe`。
+- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（97 项）；也可单独跑 `./build/selftest.exe`。
+- **颜色链路验证**：无头自检检查 `#RRGGBB`/0..255 解析、MTL `Kd`、顶点色、合并补白、简化保色、OBJ 回读；
+  GUI 用 `python gui_capture.py gui_shots_color color_case color_mtl color_vc` 拍彩色图与按 C 后的对照图，肉眼看是否真的变色。
 
 ---
 
 ## 8. 下一个会话的建议起点
 
-1. **先提交本轮改动**：目前全部改动都在工作区未提交（HEAD 仍是 `f11ea9c`）。
+1. 颜色渲染已提交到本地仓库，文档与 97 项自检、GUI 实拍均已同步。
 2. 若继续完善，按性价比排序：`main.cpp` 分层（把加载/导出拆出去）、支持凹轮廓（按 even-odd 多区间生成实心段）、`O` 键多选打开补一次 GUI 实拍、旧预览图用 `gui_capture.py` 重拍统一风格。
 3. 4.1 只剩「GUI 参数编辑」，用户本轮明确不处理，不要主动做。
 
@@ -239,14 +258,17 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 | `main.cpp` | 渲染循环、轨道相机、交互快捷键、拖放、加载/导出入口 |
 | `hud.h/cpp` | 窗口内状态栏 / 消息历史 / 帮助面板（GDI 文字纹理 + GL overlay） |
 | `file_dialog.h/cpp` | Windows 原生打开 / 另存为对话框（UTF-8 ↔ UTF-16） |
-| `mesh.h/cpp` | 网格结构、几何图元（含 `addHexahedron`）、STL/OBJ 读写、简化 |
-| `case_builder.h/cpp` | 配置解析、轮廓开孔、外壳与 5 种形状生成、分件生成 |
+| `mesh.h/cpp` | 网格结构（含可选 `col`）、几何图元、STL/OBJ 读写（顶点色 + MTL Kd）、简化 |
+| `case_builder.h/cpp` | 配置解析（含 5 个颜色字段）、轮廓开孔、外壳与 5 种形状生成、分件生成 |
 | `math3d.h` | `Vec3` / `Mat4`（复用自 `blackhole_simulation`） |
-| `selftest.cpp` | 76 项无头回归自检（纳入 CMake 与构建脚本） |
+| `selftest.cpp` | 97 项无头回归自检（纳入 CMake 与构建脚本） |
 | `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图） |
-| `config.ini` / `config_*.ini` | 默认配置 + 11 份示例（含 `config_round_cutout/slot.ini`） |
-| `README.md` | 快速开始、操作、配置、实现要点、已知限制 |
-| `TUTORIAL.md` | 五种形状参数详解、笔记本面、工作流、FAQ |
+| `config.ini` / `config_*.ini` | 默认配置 + 示例（含 `config_round_cutout/slot.ini`、`config_colors.ini`） |
+| `README.md` | 快速开始、操作、配置、颜色渲染、实现要点、已知限制 |
+| `TUTORIAL.md` | 五种形状参数详解、笔记本面、颜色、工作流、FAQ |
 | `test_model.obj` | 低模钻石，拖放验证用 |
+| `test_color_model.obj` / `.mtl` | MTL 材质色演示（上半红 / 下半青） |
+| `test_vertex_color.obj` | OBJ 顶点色演示（渐变钻石） |
+| `preview_color.png` | 颜色渲染预览（MTL 彩色钻石） |
 | `build_mingw.sh` / `run.sh` | 构建 / 运行脚本 |
 | `PROJECT_STATUS.md` | 本文件 |

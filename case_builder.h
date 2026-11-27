@@ -37,6 +37,13 @@ struct CaseConfig {
     // 形状预设: box(默认) / sphere / ellipsoid / keycap / plate
     std::string shape = "box";
 
+    // 渲染颜色（0..1）：外壳 / PCB 板 / 元件占位盒 / 导入模型(无自带颜色时) / 网格
+    Vec3 caseColor    = Vec3(0.68f, 0.72f, 0.78f);
+    Vec3 boardColor   = Vec3(0.12f, 0.48f, 0.24f);
+    Vec3 keepoutColor = Vec3(0.95f, 0.65f, 0.15f);
+    Vec3 modelColor   = Vec3(0.35f, 0.72f, 0.92f);
+    Vec3 gridColor    = Vec3(0.30f, 0.30f, 0.32f);
+
     // 板子
     float boardW = 50.0f;
     float boardD = 30.0f;
