@@ -1,4 +1,5 @@
 #include "file_dialog.h"
+#include "mesh_io.h"
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -23,6 +24,13 @@ static std::string wToU8(const std::wstring& w) {
     if(n>0) WideCharToMultiByte(CP_UTF8,0,w.c_str(),(int)w.size(),&s[0],n,nullptr,nullptr);
     return s;
 }
+// 与 mesh_io.cpp 的过滤器文本共用一份定义（含内嵌 NUL，按字节长度转换）
+static std::wstring u8toWRaw(const std::string& s) {
+    int n=MultiByteToWideChar(CP_UTF8,0,s.c_str(),(int)s.size(),nullptr,0);
+    std::wstring w(n>0?(size_t)n:0,L'\0');
+    if(n>0) MultiByteToWideChar(CP_UTF8,0,s.c_str(),(int)s.size(),&w[0],n);
+    return w;
+}
 static bool hasExt(const std::string& p) {
     size_t slash=p.find_last_of("\\/");
     size_t dot=p.find_last_of('.');
@@ -37,7 +45,8 @@ std::vector<std::string> pickOpenModels() {
     OPENFILENAMEW ofn; std::memset(&ofn,0,sizeof(ofn));
     ofn.lStructSize=sizeof(ofn);
     ofn.hwndOwner=gOwner;
-    ofn.lpstrFilter=L"3D 模型 (*.stl;*.obj)\0*.stl;*.obj\0STL 文件 (*.stl)\0*.stl\0OBJ 文件 (*.obj)\0*.obj\0所有文件 (*.*)\0*.*\0";
+    std::wstring filter=u8toWRaw(loadFilterText());
+    ofn.lpstrFilter=filter.c_str();
     ofn.nFilterIndex=1;
     ofn.lpstrFile=buf;
     ofn.nMaxFile=(DWORD)(sizeof(buf)/sizeof(buf[0]));
@@ -68,7 +77,8 @@ std::string pickSavePath(const std::string& defaultName) {
     OPENFILENAMEW ofn; std::memset(&ofn,0,sizeof(ofn));
     ofn.lStructSize=sizeof(ofn);
     ofn.hwndOwner=gOwner;
-    ofn.lpstrFilter=L"二进制 STL (*.stl)\0*.stl\0Wavefront OBJ (*.obj)\0*.obj\0";
+    std::wstring filter=u8toWRaw(saveFilterText());
+    ofn.lpstrFilter=filter.c_str();
     ofn.nFilterIndex=1;
     ofn.lpstrFile=buf;
     ofn.nMaxFile=(DWORD)(sizeof(buf)/sizeof(buf[0]));
@@ -77,7 +87,12 @@ std::string pickSavePath(const std::string& defaultName) {
     // 不设 lpstrDefExt：由用户输入的扩展名 / 所选过滤器决定，避免覆盖用户的 .obj
     if(!GetSaveFileNameW(&ofn)) return "";
     std::string path=wToU8(buf);
-    if(!hasExt(path)) path += (ofn.nFilterIndex==2) ? ".obj" : ".stl";
+    if(!hasExt(path)) {
+        static const char* exts[]={"stl","obj","ply","off","glb","gltf"};
+        int i=(int)ofn.nFilterIndex-1;
+        if (i<0||i>=6) i=0;
+        path += "."+std::string(exts[i]);
+    }
     return path;
 }
 

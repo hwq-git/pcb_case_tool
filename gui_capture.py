@@ -2,6 +2,7 @@
 """GUI 实拍工具：启动 pcb_case.exe，模拟按键/拖放，用 GDI 截屏写 PNG（无 PIL 依赖）。
 用法: python gui_capture.py <输出目录> [场景名...]
 场景: default / help / export / round_cutout / round_slot / multi / color_case / color_mtl / color_vc
+      / formats / imgui
 """
 import ctypes
 import os
@@ -265,7 +266,7 @@ def main():
 
     for scene in scenes:
         print("[场景]", scene)
-        if scene in ("default", "help", "export", "multi", "saveas"):
+        if scene in ("default", "help", "export", "multi", "saveas", "imgui", "formats"):
             app = App()
         elif scene == "round_cutout":
             app = App(["config_round_cutout.ini"])
@@ -331,6 +332,21 @@ def main():
                     print("  my_custom_name.obj:", os.path.getsize(custom), "字节, 首行:", first)
                 else:
                     print("  my_custom_name.obj: 缺失!")
+            elif scene == "imgui":
+                key(0x49)   # I：打开 ImGui 参数面板
+                app.shot(os.path.join(out, "shot_imgui.png"))
+                key(0x49)   # I：再次按下应关闭面板
+                app.shot(os.path.join(out, "shot_imgui_closed.png"))
+            elif scene == "formats":
+                exts = ("ply", "off", "glb", "gltf")
+                paths = [os.path.join(ROOT, "demo_model." + e) for e in exts]
+                missing = [p for p in paths if not os.path.exists(p)]
+                if missing:
+                    print("  [失败] 缺少演示模型:", missing)
+                else:
+                    drop_files(app.hwnd, paths)
+                    app.shot(os.path.join(out, "shot_formats.png"))
+                    key(0x53)   # S：导出为 model_export.stl，验证原始网格回写
         finally:
             app.close()
     for tmp in ("gui_extra.obj", "my_custom_name.obj"):

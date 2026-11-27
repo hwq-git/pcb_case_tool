@@ -2,8 +2,8 @@
 
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
 > **新分支入口**：`HANDOVER.md`（`dev/next-stage` 分支，基线 `ee0c5a8`）。本文保留完整历史与细节。
-> **更新时间**：2026-11-27（新增颜色渲染：OBJ 顶点色 / MTL Kd / ini 配色；自检扩到 97 项）
-> **Git 状态**：`4108443` 为上一批 HUD/开孔/导出/自检改动；颜色渲染作为紧接着的本地提交
+> **更新时间**：2026-11-27（新增可选 ImGui 参数面板、main.cpp 分层、PLY/OFF/glTF/GLB 支持；自检扩到 121 项）
+> **Git 状态**：`c0821b6` 为上一批交接文档提交；ImGui + 分层 + 多格式改动作为紧接着的本地改动（尚未提交）
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
@@ -23,7 +23,7 @@
 - 编辑器编辑态：选择、变换 gizmo、撤销栈、网格拓扑操作
 - 对标 Blender 的完整功能集；PBR、光追、阴影贴图、全屏后处理
 - **纯 C 路线**：早期讨论曾建议纯 C（GLFW + GLAD + cglm + cimgui）。后来发现用户已有 `blackhole_simulation` 项目用 C++11 写通了 OpenGL，改为沿用 C++11。**不要再建议迁回纯 C**。
-- **引入 ImGui**：UCRT64 未安装，决定用「配置文件 + 快捷键」代替，保持零外部 UI 依赖。
+- **引入 ImGui 作为唯一 UI**：现已 vendored 官方 ImGui v1.90.9，但只作为**可选**参数面板；`config.ini` + 快捷键方案始终保留，`-DPCB_ENABLE_IMGUI=OFF` 可完全关掉面板。不要再移除替代方案。
 
 **已定且验证过的技术决策**：
 
@@ -32,7 +32,9 @@
 | C++11 + CMake + MinGW UCRT64 | 复用黑洞项目已验证的 `Vec3`/`Mat4` 与轨道相机，起点不是零 |
 | OpenGL 3.3 Core / GLSL 330，单方向光 Blinn-Phong | 由 Mesa llvmpipe 软件渲染提供；HD3000 硬件只到 OpenGL 3.1 |
 | 分段墙算法而非 CSG | 侧壁开孔按边界切成矩形段生成盒子，稳定、零外部几何库依赖 |
-| 配置文件热重载（F5）而非 GUI 参数面板 | 用户是程序员，改 ini 比做 UI 更快；本轮用户明确「GUI 参数编辑不管」 |
+| 配置文件热重载（F5）而非 GUI 参数面板 | 用户是程序员，改 ini 比做 UI 更快；本轮在保留该方案的前提下**新增可选 ImGui 面板** |
+| ImGui vendored 源码而非系统包 | UCRT64 无独立 ImGui 包；官方 v1.90.9 仅取核心 + GLFW/OpenGL3 后端（约 2MB），MIT 许可 |
+| ImGui 事件由主程序转发而非后端接管回调 | 本机 `glfw3.dll` 上 `ImGui_ImplGlfw_InstallCallbacks` 段错误；`install_callbacks=false` + 显式 `onKey/onChar/onMouse/onCursor/onScroll` 稳定 |
 | 窗口内文字用 GDI 位图纹理 | 中文/任意路径都要显示，又不引入 ImGui 或字体资源 |
 | 文件对话框用 Windows 原生 comdlg32 | 零外部依赖，宽字符 API 天然支持中文路径 |
 | 导出二进制 STL | 切片软件可直接读取 |
@@ -54,8 +56,10 @@ cd pcb_case_tool
 ./run.sh config_sphere.ini        # 指定配置启动
 ./run.sh "D:/中文路径/模型.obj"   # 命令行直接打开 3D 模型
 ./run.sh a.stl b.obj              # 一次打开多个模型（并排显示）
-./build/selftest.exe              # 单独跑 97 项回归自检
+./build/selftest.exe              # 单独跑 121 项回归自检
 python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另存为）
+python gui_capture.py gui_shots_new imgui formats  # ImGui 面板 + 四种新格式
+cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降级构建
 ```
 
 **四个硬性注意**：
@@ -142,6 +146,19 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 已实拍截图：`gui_shots_color/shot_color_case.png`、`shot_color_mtl.png` / `_off.png`、`shot_color_vc.png` / `_off.png`；
 根目录 `preview_color.png` 取其中 MTL 彩色图。
 
+### 3.8 可选 ImGui 面板 + main.cpp 分层 + 六种格式（2026-11-27 新增，编译 + 121 自检 + GUI 实拍通过）
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| ImGui 可选面板 | `third_party/imgui/` vendored v1.90.9（MIT）；`ui_panel.h/cpp` 封装；按 **I** 开关；可改 shape/尺寸/颜色并「应用并重建」，「从 ini 重载」，面板内选模型/导出格式 | 实拍 `gui_shots_new/shot_imgui.png` 中文可读；`shot_imgui_closed.png` 证明 I 可关闭；`-DPCB_ENABLE_IMGUI=OFF` 构建 + 121 自检 + exe 启动均通过 |
+| 替代方案保留 | 面板不写回 ini；`config.ini` + F5 / 快捷键照旧；关闭 ImGui 时 `UiPanel` 全部接口为 no-op | 代码中 `keyCB` 在面板未捕获文本时优先处理 I，其它快捷键仍由原逻辑处理 |
+| main.cpp 分层 | `mesh_io.cpp` 统一 6 格式分派；`ply_off_io.cpp` / `gltf_io.cpp` 新格式；`model_manager.cpp` 加载/简化/并排/切换/导出网格收集 | `selftest` 第 6 节直接测 `ModelManager`，无需 OpenGL |
+| PLY / OFF | PLY 读 ASCII + binary_little_endian（property list 计数/索引类型可配置），写 ASCII + uchar 颜色；OFF 读 OFF/COFF/NOFF，写 COFF | 三种格式回读面数一致；PLY 量化颜色误差 ≤1/255；COFF 颜色无损 |
+| glTF 2.0 / GLB | 内嵌极简 JSON 解析 + base64；读 POSITION/NORMAL/COLOR_0/indices、节点 matrix/TRS；写完整 GLB 或 data URI `.gltf` | GLB / glTF 回读 8 面一致；`COLOR_0` 导出回读一致 |
+| 文件对话框 | 过滤器由 `mesh_io.cpp` 统一生成，打开/另存都覆盖 6 格式；无扩展名按过滤器补后缀 | 代码路径 + 自检覆盖分派，另存为对话框沿用剪贴板粘贴手法 |
+
+演示文件：`demo_model.ply/.off/.glb/.gltf`（同一钻石模型），实拍 `gui_shots_new/shot_formats.png` 显示 4 个并排。
+
 ---
 
 ## 4. 未完成 / 已知限制
@@ -156,7 +173,7 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 | 导入模型的导出 / 另存 | ✅ 已实现 | 导出用未简化原始网格；`Ctrl+S` 自选文件名 |
 | OBJ 导出 | ✅ 已实现 | `saveOBJ` + `saveMeshAuto` |
 | 多文件拖放 | ✅ 已实现 | 全部加载 + 并排 + 单件/全部切换 |
-| **GUI 参数编辑** | ⛔ 本轮按用户要求「不管」 | 仍只能改 ini 再按 F5；这是有意保留的设计，不是遗漏 |
+| **GUI 参数编辑** | ✅ 可选实现 | ImGui 面板按 I 打开；同时保留「改 ini → F5」，`-DPCB_ENABLE_IMGUI=OFF` 可完全移除 |
 
 ### 4.2 明确的技术边界（写进 README，改动需谨慎）
 
@@ -165,8 +182,9 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 - `keycap` 是四棱台近似，**无圆角、无碗形顶面**
 - 安装柱只能是固定圆柱 / 圆环柱，不支持异形
 - 查看器**不编辑导入的网格**：无选择、无变换、无网格修复、无测量
-- 渲染是单方向光 Blinn-Phong：**支持顶点色 / MTL `Kd`，不支持贴图 / 法线贴图 / 完整 MTL 材质**；STL 无颜色信息
-- 简化阈值硬编码 `MAX_TRIS = 40000`（`main.cpp`）；简化结果**仅用于显示**，导出导入模型时写回未简化的原始网格
+- 渲染是单方向光 Blinn-Phong：**支持顶点色 / MTL `Kd` / PLY uchar 颜色 / COFF / glTF `COLOR_0`，不支持贴图 / 法线贴图 / 完整 MTL 材质**；STL 无颜色信息
+- glTF 读取只处理三角形列表（mode=4），不读贴图 / 骨骼 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）
+- 简化阈值默认 40000，现为 `ModelManager` 构造参数（`main.cpp` 传入），不再硬编码在 `main.cpp`；简化结果**仅用于显示**。
 - HUD 依赖 Windows GDI（`gdi32`）与 comdlg32（`file_dialog.cpp` 有非 Windows 的空实现，但GL 主程序本就只跑 Windows）
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅
 
@@ -174,8 +192,9 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 
 - ✅ **回归自检已沉淀**：`selftest.cpp` 纳入仓库，`build_mingw.sh` 每次编译自动运行，失败即中断构建。
 - ✅ **GUI 实拍脚本已沉淀**：`gui_capture.py` 可一键重生成截图，不再靠手工截屏。
+- ✅ `main.cpp` 已分层：加载/导出分派 → `mesh_io.cpp`，新格式 → `ply_off_io.cpp` / `gltf_io.cpp`，模型管理 → `model_manager.cpp`；`main.cpp` 只留渲染与交互（含 ImGui 事件转发）。
+- ✅ ImGui 为可选依赖：`third_party/imgui/` vendored，中文字体依赖 `C:/Windows/Fonts/simhei.ttf`（缺失时退回内置字形）。
 - 仍无 CI、无单元测试框架（自检是单文件断言式，够用但不是框架）。
-- `main.cpp` 从 397 行涨到约 500 行，渲染/交互/加载/导出仍混在一起，未分层（HUD 与文件对话框已拆出去）。
 - 旧预览图（`preview_sphere.png` 等）是改动前的快照，不含新状态栏；新预览图由实拍脚本生成。
 - 文档与代码同步靠人工。
 
@@ -206,6 +225,11 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 | 模拟快捷键不生效 | GLFW 从 `GetKeyState` 读修饰键，`PostMessage` 不改变全局按键状态 | 用 `keybd_event` 真实按下 Ctrl / Shift |
 | `#RRGGBB` 配置读出来总是默认色 | `loadConfig` 用 `find_first_of("#;")` 去注释，把颜色值也截掉 | `case_builder.cpp`：后随 6 位十六进制的 `#` 不视为注释 |
 | C 键切换后颜色无变化（非彩色模型） | 该网格没有自带颜色，`uUseVertexColor=0` 与 `=1` 都回退到统一色 | 预期行为；用 `test_color_model.obj` / `test_vertex_color.obj` 验证 |
+| ImGui 初始化段错误（`ImGui_ImplGlfw_InstallCallbacks`） | 本机 `glfw3.dll` 与后端自动安装回调路径不兼容 | `install_callbacks=false`，由 `main.cpp` 的 GLFW 回调显式转发 `onKey/onChar/onMouse/onCursor/onScroll` |
+| ImGui 初始化断言 `PrevWndProc != nullptr` | 把 `glfwGetWin32Window()` 得到的 HWND 当成 `GLFWwindow*` 传给 `UiPanel::init` | 传 `GLFWwindow*` 本身，后端自己取 HWND |
+| PLY 载入报「面索引类型无法识别」 | 头部 `property list uchar int vertex_indices` 解析时把 `uchar` 当成属性名，`int` 当成计数类型 | `t=="list"` 时，`a` 是计数类型、下一 token 才是索引类型 |
+| glTF data URI 载入报 JSON 解析失败，位置在 `"bufferViews"` 前 | `saveGLTF` 替换 buffers 对象时多写了一个 `]` | 替换到 `}` 为止，保留原有的 `]` 关闭数组 |
+| 小模型简化测试失败 | `simplifyMesh` 最小体素网格为 8，低面数模型聚类后不会降面 | 自检改用生成的椭球（>20 面）验证「显示简化 / 导出原始」分离 |
 
 **排查思路上最有价值的两条**：
 1. 路径编码问题用**对照实验**定位：同一文件 UTF-8 中文路径失败 / 复制到英文路径成功 → 与解析器无关。
@@ -225,7 +249,9 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 | `5907278` | 中文路径加载修复 + 大模型自动简化 + 命令行打开模型 |
 | `f11ea9c` | 添加项目状态与交接文档 PROJECT_STATUS.md |
 | `4108443` | 补齐 HUD / 轮廓开孔 / 分件与 OBJ 导出 / 多文件拖放 / 另存为 / selftest 与实拍脚本 |
-| 下一提交 | 颜色渲染（OBJ 顶点色 / MTL Kd / ini 配色 / C 切换 / 97 项自检 / 实拍） |
+| `ee0c5a8` | 颜色渲染（OBJ 顶点色 / MTL Kd / ini 配色 / C 切换 / 97 项自检 / 实拍） |
+| `c0821b6` | 为 `dev/next-stage` 添加 HANDOVER 交接文档 |
+| 下一提交 | 可选 ImGui 面板 + main.cpp 分层 + PLY/OFF/glTF/GLB 六格式支持 + 121 项自检 |
 
 ---
 
@@ -244,11 +270,11 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 
 ## 8. 下一个会话的建议起点
 
-1. 颜色渲染已提交到本地仓库，文档与 97 项自检、GUI 实拍均已同步。
-2. 若继续完善，按性价比排序：`main.cpp` 分层（把加载/导出拆出去）、支持凹轮廓（按 even-odd 多区间生成实心段）、`O` 键多选打开补一次 GUI 实拍、旧预览图用 `gui_capture.py` 重拍统一风格。
-3. 4.1 只剩「GUI 参数编辑」，用户本轮明确不处理，不要主动做。
+1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持均已落地；121 项自检与 GUI 实拍同步完成。
+2. 若继续完善，按性价比排序：凹轮廓（even-odd 多区间，不引入 CSG）、`O` 多选与另存为补实拍、旧预览图重拍、glTF 扩展（多 buffer / 贴图）。
+3. ImGui 面板目前只改内存参数、不写回 ini；如需固化参数，可做「导出当前参数为新 ini」按钮。
 
-**不要做的事**：不要把项目拉回「动画软件 / 编辑器」方向；不要为了「纯 C」推翻现有 C++11 代码；不要引入 ImGui；不要为圆形开孔贸然引入 CSG 库（轮廓条带化已经够用，破坏零外部几何依赖不划算）。
+**不要做的事**：不要把项目拉回「动画软件 / 编辑器」方向；不要为了「纯 C」推翻现有 C++11 代码；不要移除 `config.ini` + 快捷键替代方案；不要为圆形开孔贸然引入 CSG 库（轮廓条带化已经够用，破坏零外部几何依赖不划算）。
 
 ---
 
@@ -256,14 +282,20 @@ python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另�
 
 | 文件 | 作用 |
 |---|---|
-| `main.cpp` | 渲染循环、轨道相机、交互快捷键、拖放、加载/导出入口 |
+| `main.cpp` | 渲染循环、轨道相机、交互快捷键、GLFW 事件转发（加载/导出已拆出） |
+| `mesh_io.h/cpp` | 6 格式统一加载/导出分派、文件对话框过滤器文本 |
+| `mesh_formats.h` / `ply_off_io.cpp` / `gltf_io.cpp` | PLY / OFF / glTF 2.0 / GLB 读写（无第三方几何库） |
+| `model_manager.h/cpp` | 模型列表、简化显示/原始导出、并排、切换、导出网格收集 |
+| `ui_panel.h/cpp` | 可选 ImGui 参数面板（关闭时为 no-op） |
+| `third_party/imgui/` | vendored ImGui v1.90.9 + GLFW/OpenGL3 后端 + MIT 许可 |
 | `hud.h/cpp` | 窗口内状态栏 / 消息历史 / 帮助面板（GDI 文字纹理 + GL overlay） |
 | `file_dialog.h/cpp` | Windows 原生打开 / 另存为对话框（UTF-8 ↔ UTF-16） |
 | `mesh.h/cpp` | 网格结构（含可选 `col`）、几何图元、STL/OBJ 读写（顶点色 + MTL Kd）、简化 |
 | `case_builder.h/cpp` | 配置解析（含 5 个颜色字段）、轮廓开孔、外壳与 5 种形状生成、分件生成 |
 | `math3d.h` | `Vec3` / `Mat4`（复用自 `blackhole_simulation`） |
-| `selftest.cpp` | 97 项无头回归自检（纳入 CMake 与构建脚本） |
+| `selftest.cpp` | 121 项无头回归自检（纳入 CMake 与构建脚本） |
 | `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图） |
+| `demo_model.ply/.off/.glb/.gltf` | 同一模型的四种新格式演示文件 |
 | `config.ini` / `config_*.ini` | 默认配置 + 示例（含 `config_round_cutout/slot.ini`、`config_colors.ini`） |
 | `README.md` | 快速开始、操作、配置、颜色渲染、实现要点、已知限制 |
 | `TUTORIAL.md` | 五种形状参数详解、笔记本面、颜色、工作流、FAQ |

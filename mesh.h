@@ -50,7 +50,6 @@ bool loadSTL(const std::string& path, Mesh& out, std::string* err);
 bool loadOBJ(const std::string& path, Mesh& out, std::string* err);
 bool saveSTL(const std::string& path, const Mesh& m, std::string* err);
 bool saveOBJ(const std::string& path, const Mesh& m, std::string* err);
-// 按扩展名（.stl / .obj）自动选择导出格式，未知扩展名返回错误
-bool saveMeshAuto(const std::string& path, const Mesh& m, std::string* err);
+// 统一格式分派（STL/OBJ/PLY/OFF/glTF/GLB）见 mesh_io.h
 void meshBounds(const Mesh& m, Vec3& lo, Vec3& hi);
 void mergeMesh(Mesh& dst, const Mesh& src);

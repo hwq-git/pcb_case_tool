@@ -6,11 +6,12 @@
 // 操作:
 //   左键拖拽 旋转 / 右键拖拽 平移 / 滚轮 缩放
 //   F5       重载配置并重建外壳（回到建模模式）
-//   O        打开 STL/OBJ（可多选）；也可直接拖放一个或多个文件到窗口
+//   O        打开 STL/OBJ/PLY/OFF/glTF/GLB（可多选）；也可拖放多个文件到窗口
 //   [ ]      多文件查看时切换上一个 / 下一个；A 显示全部
 //   S / E    快速导出 STL / OBJ（查看模式导出未简化的导入模型）
 //   Shift+S / Shift+E  分件导出底盒 + 顶盖
-//   Ctrl+S   另存为：自选文件名与 STL/OBJ 格式
+//   Ctrl+S   另存为：自选文件名与 STL/OBJ/PLY/OFF/glTF/GLB 格式
+//   I        ImGui 参数面板（可选编译；ini 配置 + 快捷键始终保留）
 //   C 颜色开关 / W 线框 / B PCB板 / K 占位盒 / G 网格 / R 重置相机 / H 窗口内帮助
 // ============================================================================
 #include <GL/glew.h>
@@ -18,9 +19,12 @@
 
 #include "math3d.h"
 #include "mesh.h"
+#include "mesh_io.h"
+#include "model_manager.h"
 #include "case_builder.h"
 #include "hud.h"
 #include "file_dialog.h"
+#include "ui_panel.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -144,15 +148,6 @@ static void uploadMesh(DrawObj& d, const Mesh& m, Vec3 color) {
 }
 
 // ---------------- 全局状态 ----------------
-struct LoadedModel {
-    std::string path, baseName;
-    Mesh display;        // 显示用（可能简化），已居中/排布
-    Mesh full;           // 导出用（未简化），仅 simplified=true 时存在
-    size_t origTris=0;
-    bool simplified=false;
-    float halfW=0;
-};
-
 static CaseConfig gCfg;
 static Mesh gCaseMesh, gBoardMesh, gKeepoutMesh, gUserMesh;
 static DrawObj gCaseObj, gBoardObj, gKeepoutObj, gUserObj, gGridObj;
@@ -161,10 +156,9 @@ static bool gUseVertexColor=true;          // C 键切换：优先用 OBJ 顶点
 static bool gUserLoaded=false;
 static std::string gConfigPath="config.ini";
 static std::vector<std::string> gPendingModels;
-static std::vector<LoadedModel> gModels;
-static int gActiveModel=-1;                 // -1 = 全部显示
+static ModelManager gModels(40000);        // 加载 / 简化 / 排布 / 导出网格收集
+static UiPanel gUi;                        // 可选 ImGui 面板（关闭时所有接口无副作用）
 static Hud gHud;
-static const size_t MAX_TRIS=40000;
 
 // 轨道相机
 static float  gYaw=0.7f, gPitch=0.32f, gDist=90.0f;
@@ -197,16 +191,16 @@ static void updateInfo() {
     std::string s="PCB Case Tool  |  ";
     if (gUserLoaded) {
         s += "查看模式  |  ";
-        if (gActiveModel<0) s += "全部 "+std::to_string(gModels.size())+" 个模型";
-        else s += "模型 "+std::to_string(gActiveModel+1)+"/"+std::to_string(gModels.size())
-                + ": "+gModels[gActiveModel].baseName;
+        if (gModels.activeIndex()<0) s += "全部 "+std::to_string(gModels.count())+" 个模型";
+        else s += "模型 "+std::to_string(gModels.activeIndex()+1)+"/"
+                +std::to_string(gModels.count())+": "+gModels.activeName();
         s += "  |  显示 "+std::to_string(gUserMesh.triCount())+" 三角形";
     } else {
         s += "建模模式  |  配置 "+baseName(gConfigPath)+"  |  shape="+gCfg.shape
            + "  |  "+std::to_string(gCaseMesh.triCount())+" 三角形";
     }
     gHud.setInfo(s);
-    gHud.setHint("F5 重建    S/E 导出    C 颜色    Ctrl+S 另存为    H 帮助");
+    gHud.setHint("F5 重建    S/E 导出    C 颜色    I ImGui 面板    Ctrl+S 另存为    H 帮助");
 }
 
 static void resetCamera() {
@@ -224,7 +218,9 @@ static Vec3 cameraPos() {
                 gTarget.z+gDist*cp*std::cos(gYaw));
 }
 
-static void cursorCB(GLFWwindow*, double x, double y) {
+static void cursorCB(GLFWwindow* w, double x, double y) {
+    gUi.onCursor(w,x,y);
+    if (gUi.wantCaptureMouse()) { gLastX=x; gLastY=y; return; }
     float dx=(float)(x-gLastX), dy=(float)(y-gLastY);
     if (gDragRotate) {
         gYaw += dx*0.008f;
@@ -241,23 +237,27 @@ static void cursorCB(GLFWwindow*, double x, double y) {
     }
     gLastX=x; gLastY=y;
 }
-static void mouseCB(GLFWwindow* w,int button,int action,int) {
+static void mouseCB(GLFWwindow* w,int button,int action,int mods) {
+    gUi.onMouse(w,button,action,mods);
+    if (gUi.wantCaptureMouse()) { gDragRotate=false; gDragPan=false; return; }
     if (button==GLFW_MOUSE_BUTTON_LEFT)  gDragRotate=(action==GLFW_PRESS);
     if (button==GLFW_MOUSE_BUTTON_RIGHT) gDragPan=(action==GLFW_PRESS);
     if (action==GLFW_PRESS) glfwGetCursorPos(w,&gLastX,&gLastY);
 }
-static void scrollCB(GLFWwindow*,double,double y) {
+static void scrollCB(GLFWwindow* w,double x,double y) {
+    gUi.onScroll(w,x,y);
+    if (gUi.wantCaptureMouse()) return;
     gDist *= std::pow(0.88f,(float)y);
     if (gDist<5.0f) gDist=5.0f;
     if (gDist>500.0f) gDist=500.0f;
 }
 
-static void rebuildCase() {
-    std::string err;
-    if (!loadConfig(gConfigPath,gCfg,&err)) {
-        setStatus("配置错误: "+err,MsgKind::Err); return;
-    }
-    gModels.clear(); gActiveModel=-1; gUserLoaded=false;   // F5 回到建模模式
+static void charCB(GLFWwindow* w,unsigned int codepoint) {
+    gUi.onChar(w,codepoint);
+}
+
+static void rebuildMeshes() {
+    gModels.clear(); gUserLoaded=false;   // 回到建模模式
     buildCase(gCfg,gCaseMesh);
     buildBoard(gCfg,gBoardMesh);
     buildComponentBox(gCfg,gKeepoutMesh);
@@ -267,15 +267,24 @@ static void rebuildCase() {
     setStatus("外壳已重建: "+std::to_string(gCaseMesh.triCount())+" 三角形",MsgKind::Ok);
     updateInfo();
 }
+static void rebuildCase() {
+    std::string err;
+    if (!loadConfig(gConfigPath,gCfg,&err)) {
+        setStatus("配置错误: "+err,MsgKind::Err); return;
+    }
+    rebuildMeshes();
+    gUi.syncFrom(gCfg);
+}
+static void applyPanelConfig(const CaseConfig& cfg) {
+    gCfg=cfg;
+    rebuildMeshes();
+    setStatus("ImGui 参数已应用（ini 文件未改动，F5 仍可回读配置）",MsgKind::Ok);
+}
 
-// 按当前显示范围合并显示网格
+// 按当前显示范围上传模型（显示网格由 ModelManager 合并）
 static void refreshUserView(bool resetCam) {
     gUserMesh.clear();
-    if (gActiveModel<0) {
-        for (const LoadedModel& m : gModels) mergeMesh(gUserMesh,m.display);
-    } else if (gActiveModel<(int)gModels.size()) {
-        mergeMesh(gUserMesh,gModels[gActiveModel].display);
-    }
+    mergeMesh(gUserMesh,gModels.displayMesh());
     gUserMesh.name="UserModel";
     uploadMesh(gUserObj,gUserMesh,gCfg.modelColor);
     gUserLoaded=!gModels.empty();
@@ -283,97 +292,34 @@ static void refreshUserView(bool resetCam) {
     updateInfo();
 }
 
-// 按当前显示范围合并导出网格（用未简化的原始几何）
-static Mesh collectExportMesh() {
-    Mesh out;
-    if (!gUserLoaded) { out=gCaseMesh; return out; }
-    auto add=[&](const LoadedModel& m){ mergeMesh(out, m.simplified ? m.full : m.display); };
-    if (gActiveModel<0) { for (const LoadedModel& m : gModels) add(m); }
-    else if (gActiveModel<(int)gModels.size()) add(gModels[gActiveModel]);
-    out.name="Imported";
-    return out;
-}
-
-static bool loadByExt(const std::string& path, Mesh& m, std::string& err) {
-    std::string ext=lowerExt(path);
-    if (ext=="stl") return loadSTL(path,m,&err);
-    if (ext=="obj") return loadOBJ(path,m,&err);
-    err="不支持的格式: "+(ext.empty()?"(无扩展名)" : ext);
-    return false;
-}
-
 static void openModelFiles(const std::vector<std::string>& paths) {
-    std::vector<LoadedModel> loaded;
-    size_t totalOrig=0, totalShown=0;
-    int simplifiedCount=0, coloredCount=0, failed=0;
-    for (const std::string& path : paths) {
-        Mesh m; std::string err;
-        if (!loadByExt(path,m,err)) {
-            setStatus("加载失败: "+baseName(path)+" - "+err,MsgKind::Err); ++failed; continue;
-        }
-        if (m.hasColors()) ++coloredCount;
-        size_t orig=m.triCount();
-        // 居中：XZ 对齐中心，底面贴 y=0
-        Vec3 lo,hi; meshBounds(m,lo,hi);
-        Vec3 c((lo.x+hi.x)*0.5f,(lo.y+hi.y)*0.5f,(lo.z+hi.z)*0.5f);
-        m.translate(Vec3(-c.x,-lo.y,-c.z));
-        float w=hi.x-lo.x;
-
-        LoadedModel lm;
-        lm.path=path; lm.baseName=baseName(path); lm.origTris=orig; lm.halfW=w*0.5f;
-        if (orig>MAX_TRIS) {
-            lm.simplified=true;
-            lm.full=m;                       // 完整网格留给导出，不写回原文件
-            lm.display=simplifyMesh(m,MAX_TRIS);
-            ++simplifiedCount;
-        } else lm.display=m;
-        totalOrig+=orig; totalShown+=lm.display.triCount();
-        loaded.push_back(std::move(lm));
-    }
-    if (loaded.empty()) { setStatus("没有成功加载任何模型",MsgKind::Err); return; }
-
-    // 多个模型沿 X 并排摆放，避免叠在一起（display 与 full 施加同样的位移）
-    if (loaded.size()>1) {
-        float maxW=0, totalW=0;
-        for (const LoadedModel& m : loaded) { maxW=std::max(maxW,m.halfW*2.0f); totalW+=m.halfW*2.0f; }
-        float gap=maxW*0.15f+1.0f;
-        float cursor=-(totalW+gap*(float)(loaded.size()-1))*0.5f;
-        for (LoadedModel& m : loaded) {
-            Vec3 lo,hi; meshBounds(m.display,lo,hi);
-            float dx=cursor-lo.x;
-            m.display.translate(Vec3(dx,0,0));
-            if (m.simplified) m.full.translate(Vec3(dx,0,0));
-            cursor += (hi.x-lo.x)+gap;
-        }
-    }
-
-    gModels=std::move(loaded);
-    gActiveModel=-1;
+    OpenReport report=gModels.openFiles(paths);
+    for (size_t i=0;i<report.errors.size();++i)
+        setStatus(report.errors[i],MsgKind::Err);
+    if (report.loaded==0) { setStatus("没有成功加载任何模型",MsgKind::Err); return; }
     refreshUserView(true);
-    std::string msg="已加载 "+std::to_string(gModels.size())+" 个文件，"
-                  + std::to_string(totalOrig)+" → "+std::to_string(totalShown)+" 三角形";
-    if (simplifiedCount>0) msg += "（"+std::to_string(simplifiedCount)+" 个已简化显示，导出仍用原始网格）";
-    if (coloredCount>0) msg += "；"+std::to_string(coloredCount)+" 个含颜色（按 C 切换）";
-    if (failed>0) msg += "；"+std::to_string(failed)+" 个失败";
+    std::string msg="已加载 "+std::to_string(report.loaded)+" 个文件，"
+                  + std::to_string(report.origTris)+" → "+std::to_string(report.shownTris)+" 三角形";
+    if (report.simplified>0) msg += "（"+std::to_string(report.simplified)+" 个已简化显示，导出仍用原始网格）";
+    if (report.colored>0) msg += "；"+std::to_string(report.colored)+" 个含颜色（按 C 切换）";
+    if (report.failed>0) msg += "；"+std::to_string(report.failed)+" 个失败";
     setStatus(msg,MsgKind::Ok);
 }
 
 static void switchModel(int delta) {
     if (gModels.empty()) { setStatus("当前没有已加载的模型",MsgKind::Warn); return; }
-    int n=(int)gModels.size();
-    if (gActiveModel<0) gActiveModel = delta>0 ? 0 : n-1;
-    else gActiveModel = (gActiveModel+delta+n)%n;
+    gModels.selectNext(delta);
     refreshUserView(true);
-    setStatus("查看 "+std::to_string(gActiveModel+1)+"/"+std::to_string(n)
-              +": "+gModels[gActiveModel].baseName
-              +" ("+std::to_string(gModels[gActiveModel].origTris)+" 三角形)",MsgKind::Info);
+    setStatus("查看 "+std::to_string(gModels.activeIndex()+1)+"/"+std::to_string(gModels.count())
+              +": "+gModels.activeName()
+              +" ("+std::to_string(gModels.triCount(gModels.activeIndex()))+" 三角形)",MsgKind::Info);
 }
 
 static void showAllModels() {
     if (gModels.empty()) { setStatus("当前没有已加载的模型",MsgKind::Warn); return; }
-    gActiveModel=-1;
+    gModels.selectAll();
     refreshUserView(true);
-    setStatus("显示全部 "+std::to_string(gModels.size())+" 个模型",MsgKind::Info);
+    setStatus("显示全部 "+std::to_string(gModels.count())+" 个模型",MsgKind::Info);
 }
 
 static void exportTo(const std::string& path, const Mesh& m, const std::string& note="") {
@@ -386,7 +332,7 @@ static void exportTo(const std::string& path, const Mesh& m, const std::string& 
 
 static void quickExport(const std::string& ext) {
     if (gUserLoaded) {
-        Mesh m=collectExportMesh();
+        Mesh m=gModels.exportMesh();
         exportTo("model_export."+ext,m,"，未简化的原始网格");
     } else {
         exportTo("case_output."+ext,gCaseMesh);
@@ -413,7 +359,7 @@ static void exportParts(const std::string& ext) {
 }
 
 static void saveAs() {
-    Mesh m=collectExportMesh();
+    Mesh m=gUserLoaded ? gModels.exportMesh() : gCaseMesh;
     if (m.triCount()==0) { setStatus("没有可导出的几何",MsgKind::Err); return; }
     std::string def=gUserLoaded ? "model_export.stl" : "case_output.stl";
     std::string path=pickSavePath(def);
@@ -439,20 +385,30 @@ static void help() {
         "\n===== PCB Case Tool =====\n"
         " 左键拖拽 旋转 / 右键拖拽 平移 / 滚轮 缩放\n"
         " F5       重载配置并重建外壳\n"
-        " O        打开 STL/OBJ（可多选）\n"
-        " 拖放     打开一个或多个 STL/OBJ\n"
+        " O        打开 STL/OBJ/PLY/OFF/glTF/GLB（可多选）\n"
+        " 拖放     打开一个或多个 3D 模型\n"
         " [ ]      切换上一个/下一个模型    A 显示全部\n"
         " S / E    快速导出 STL / OBJ\n"
         " Shift+S / Shift+E  分件导出底盒+顶盖\n"
-        " Ctrl+S   另存为（自选文件名与格式）\n"
+        " Ctrl+S   另存为（可选 6 种格式）\n"
+        " I        ImGui 参数面板（若已编译启用）\n"
         " C 颜色开关 / W 线框 / B PCB板 / K 占位盒 / G 网格 / R 重置相机 / H 帮助\n"
         "========================\n\n");
 }
 
-static void keyCB(GLFWwindow*,int key,int,int action,int mods) {
+static bool shiftFrom(int mods) { return (mods&GLFW_MOD_SHIFT)!=0; }
+static bool ctrlFrom(int mods) { return (mods&GLFW_MOD_CONTROL)!=0; }
+
+static void keyCB(GLFWwindow* w,int key,int scancode,int action,int mods) {
+    gUi.onKey(w,key,scancode,action,mods);
     if (action!=GLFW_PRESS) return;
-    bool shift=(mods&GLFW_MOD_SHIFT)!=0;
-    bool ctrl =(mods&GLFW_MOD_CONTROL)!=0;
+    // I 键在面板输入文本以外的任何时候都能开关面板（包括 ImGui 捕获键盘时）
+    if (key==GLFW_KEY_I && !ctrlFrom(mods) && !shiftFrom(mods) && !gUi.wantTextInput()) {
+        gUi.toggle(); return;
+    }
+    if (gUi.wantCaptureKeyboard()) return;   // 面板输入时不触发其它快捷键
+    bool shift=shiftFrom(mods);
+    bool ctrl=ctrlFrom(mods);
     switch (key) {
         case GLFW_KEY_F5: rebuildCase(); break;
         case GLFW_KEY_S:
@@ -521,6 +477,7 @@ int main(int argc, char** argv) {
     glfwSetMouseButtonCallback(window,mouseCB);
     glfwSetScrollCallback(window,scrollCB);
     glfwSetKeyCallback(window,keyCB);
+    glfwSetCharCallback(window,charCB);
     glfwSetDropCallback(window,dropCB);
 
     GLuint prog=makeProgram(OBJ_VS,OBJ_FS);
@@ -531,28 +488,52 @@ int main(int argc, char** argv) {
     GLint uUseVertexColor=glGetUniformLocation(prog,"uUseVertexColor");
 
     if (!gHud.init()) std::fprintf(stderr,"[警告] 窗口内状态栏初始化失败，信息仍会输出到控制台\n");
+    // ImGui 可选面板：初始化失败也不影响 ini + 快捷键方案
+    if (!gUi.init(window,"C:/Windows/Fonts/simhei.ttf"))
+        std::fprintf(stderr,"[警告] ImGui 面板初始化失败，继续使用 ini + 快捷键\n");
 
-    // 命令行参数：.ini 作为配置，多个 .stl/.obj 一起打开
+    // 命令行参数：.ini 作为配置，其余按扩展名分派多个模型
+    std::vector<std::string> modelExts=supportedLoadExtensions();
     for (int i=1;i<argc;++i) {
         std::string a=argv[i];
         std::string ext=lowerExt(a);
         if (ext=="ini") gConfigPath=a;
-        else if (ext=="stl" || ext=="obj") gPendingModels.push_back(a);
+        else if (std::find(modelExts.begin(),modelExts.end(),ext)!=modelExts.end())
+            gPendingModels.push_back(a);
     }
     rebuildCase();
     buildGrid(gGridObj);
     if (!gPendingModels.empty()) openModelFiles(gPendingModels);
     else { resetCamera(); updateInfo(); }
-    setStatus("就绪。拖放 STL/OBJ 到窗口，或按 H 查看窗口内帮助",MsgKind::Info);
+    setStatus("就绪。拖放 3D 模型到窗口，按 I 打开参数面板，或按 H 查看帮助",MsgKind::Info);
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
     glCullFace(GL_BACK);
     glClearColor(0.09f,0.10f,0.12f,1.0f);
 
+    UiPanel::Callbacks uiCb;
+    uiCb.apply=applyPanelConfig;
+    uiCb.reload=rebuildCase;
+    uiCb.select=[](int idx){
+        if (idx<0) showAllModels();
+        else if (!gModels.empty()) {
+            gModels.selectIndex(idx);
+            refreshUserView(true);
+            setStatus("查看 "+std::to_string(idx+1)+"/"+std::to_string(gModels.count())
+                      +": "+gModels.activeName(),MsgKind::Info);
+        }
+    };
+    uiCb.exportMesh=[](const std::string& ext){
+        if (ext.empty()) { setStatus("导出格式不能为空",MsgKind::Err); return; }
+        Mesh em=gUserLoaded?gModels.exportMesh():gCaseMesh;
+        exportTo("panel_export."+ext,em,gUserLoaded?"，未简化的原始网格":"");
+    };
+
     Mat4 identity;
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
+        gUi.beginFrame();
         int w,h; glfwGetFramebufferSize(window,&w,&h);
         glViewport(0,0,w,h);
         glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
@@ -592,9 +573,21 @@ int main(int argc, char** argv) {
         glBindVertexArray(0);
 
         gHud.render(w,h);              // 窗口内状态栏 / 消息 / 帮助
+        if (gUi.visible()) {
+            std::vector<UiModelItem> items;
+            std::vector<std::string> ns=gModels.names();
+            for (size_t i=0;i<ns.size();++i) {
+                UiModelItem item;
+                item.name=ns[i]; item.tris=gModels.triCount((int)i);
+                items.push_back(item);
+            }
+            gUi.draw(gCfg,items,gModels.activeIndex(),uiCb);
+        }
+        gUi.endFrame();
         glfwSwapBuffers(window);
     }
 
+    gUi.shutdown();
     gHud.shutdown();
     glfwTerminate();
     return 0;

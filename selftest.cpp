@@ -5,6 +5,9 @@
 // 由 build_mingw.sh 在每次编译后自动运行；也可用 ./build/selftest.exe 单独跑。
 // ============================================================================
 #include "mesh.h"
+#include "mesh_io.h"
+#include "mesh_formats.h"
+#include "model_manager.h"
 #include "case_builder.h"
 
 #include <cstdio>
@@ -289,6 +292,100 @@ int main() {
            "0..255 顶点色自动归一化");
         removeFile(tmpVC);
     }
+
+    std::printf("\n[6] PLY / OFF / glTF / GLB 新格式与模型管理模块\n");
+    {
+        std::string err;
+        Mesh src; bool srcOk=loadOBJ("test_model.obj",src,&err);
+        ok(srcOk, "基准模型 test_model.obj 加载成功（用于新格式回读）");
+        if (srcOk) {
+            const char* files[]={"selftest_fmt.ply","selftest_fmt.off","selftest_fmt.glb","selftest_fmt.gltf"};
+            for (int i=0;i<4;++i) {
+                bool wrote=saveMeshAuto(files[i],src,&err);
+                Mesh back; bool read=wrote && loadMeshAuto(files[i],back,&err);
+                ok(read && back.triCount()==src.triCount(),
+                   std::string("saveMeshAuto/loadMeshAuto ")+files[i]+" 回读面数一致");
+            }
+            Mesh ply; ok(loadPLY("selftest_fmt.ply",ply,&err) && ply.triCount()==src.triCount(),
+                          "PLY ASCII 专用入口回读成功");
+            Mesh gltf; ok(loadGLTF("selftest_fmt.gltf",gltf,&err) && gltf.triCount()==src.triCount(),
+                          "glTF 内嵌 base64 buffer 回读成功");
+            Mesh glb; ok(loadGLTF("selftest_fmt.glb",glb,&err) && glb.triCount()==src.triCount(),
+                          "GLB 二进制容器回读成功");
+        }
+        // 颜色链路：PLY 用 uchar 量化，OFF / GLB 保留 0..1
+        Mesh colored; bool cOk=loadOBJ("test_color_model.obj",colored,&err);
+        ok(cOk && colored.hasColors(), "彩色基准模型加载成功");
+        if (cOk && colored.hasColors()) {
+            bool w1=savePLY("selftest_colors.ply",colored,&err);
+            Mesh p; bool r1=w1 && loadPLY("selftest_colors.ply",p,&err);
+            ok(r1 && p.hasColors() && p.col.size()==p.pos.size() && p.col.size()==colored.col.size(),
+               "PLY 颜色导出/回读数组一致");
+            bool samePly=r1 && p.hasColors();
+            if (samePly) for (size_t i=0;i<p.col.size();++i)
+                if (std::fabs(p.col[i].x-colored.col[i].x)>0.01f
+                 || std::fabs(p.col[i].y-colored.col[i].y)>0.01f) { samePly=false; break; }
+            ok(samePly, "PLY 量化颜色误差在 1/255 级别");
+
+            bool w2=saveOFF("selftest_colors.off",colored,&err);
+            Mesh o; bool r2=w2 && loadOFF("selftest_colors.off",o,&err);
+            bool sameOff=r2 && o.hasColors() && o.col.size()==colored.col.size();
+            if (sameOff) for (size_t i=0;i<o.col.size();++i)
+                if (std::fabs(o.col[i].x-colored.col[i].x)>1e-5f
+                 || std::fabs(o.col[i].y-colored.col[i].y)>1e-5f) { sameOff=false; break; }
+            ok(sameOff, "COFF 颜色导出/回读一致");
+
+            bool w3=saveGLB("selftest_colors.glb",colored,&err);
+            Mesh g; bool r3=w3 && loadGLTF("selftest_colors.glb",g,&err);
+            bool sameGlb=r3 && g.hasColors() && g.col.size()==colored.col.size();
+            if (sameGlb) for (size_t i=0;i<g.col.size();++i)
+                if (std::fabs(g.col[i].x-colored.col[i].x)>1e-5f
+                 || std::fabs(g.col[i].y-colored.col[i].y)>1e-5f) { sameGlb=false; break; }
+            ok(sameGlb, "GLB COLOR_0 导出/回读一致");
+        }
+        std::string badErr;
+        Mesh bad;
+        ok(!loadMeshAuto("selftest_unknown.7z",bad,&badErr)
+           && badErr.find("不支持的格式")!=std::string::npos, "未知扩展名导入被正确拒绝");
+        ok(supportedLoadExtensions().size()==6 && supportedSaveExtensions().size()==6,
+           "统一入口声明 6 种读写格式");
+    }
+    {
+        std::string err;
+        ModelManager mgr(4);   // 故意设小阈值，验证简化 / 原始网格分离
+        std::vector<std::string> paths;
+        paths.push_back("test_model.obj");
+        paths.push_back("test_color_model.obj");
+        OpenReport rep=mgr.openFiles(paths);
+        ok(rep.loaded==2 && rep.failed==0 && rep.origTris==16 && rep.shownTris==16,
+           "ModelManager 加载两个 8 面模型并并排管理");
+        ok(mgr.count()==2 && mgr.activeIndex()<0 && mgr.displayMesh().triCount()==16,
+           "默认显示全部，合并显示网格 16 面");
+        ok(mgr.exportMesh().triCount()==16, "导出网格收集全部模型");
+        mgr.selectNext(1);
+        ok(mgr.activeIndex()==0 && mgr.displayMesh().triCount()==8
+           && mgr.exportMesh().triCount()==8, "切换到单件后显示/导出均只含该模型");
+        mgr.selectAll();
+        ok(mgr.activeIndex()<0 && mgr.displayMesh().triCount()==16, "显示全部恢复 16 面");
+
+        ModelManager small(20);
+        // 小模型体素聚类不会降面，这里用生成的椭球验证「显示简化 / 导出原始」分离
+        Mesh big; big.addEllipsoid(0,10,0,15,15,15,48,24);
+        size_t bigTris=big.triCount();
+        ok(saveOBJ("selftest_big.obj",big,&err) && bigTris>20, "生成大模型用于简化测试");
+        std::vector<std::string> bigPaths; bigPaths.push_back("selftest_big.obj");
+        OpenReport r2=small.openFiles(bigPaths);
+        ok(r2.simplified==1 && r2.origTris==bigTris && r2.shownTris>0 && r2.shownTris<bigTris,
+           "超过阈值的模型仅简化显示（导出仍用原始网格）");
+        ok(small.exportMesh().triCount()==bigTris, "简化模型的导出网格保持原始面数");
+        small.clear();
+        ok(small.empty() && small.displayMesh().triCount()==0, "ModelManager clear 恢复空状态");
+    }
+
+    const char* extra[]={"selftest_fmt.ply","selftest_fmt.off","selftest_fmt.glb",
+                         "selftest_fmt.gltf","selftest_colors.ply","selftest_colors.off",
+                         "selftest_colors.glb","selftest_big.obj"};
+    for (size_t i=0;i<sizeof(extra)/sizeof(extra[0]);++i) removeFile(extra[i]);
 
     removeFile(tmpSTL);
     removeFile(tmpOBJ);

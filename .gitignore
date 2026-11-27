@@ -1,4 +1,5 @@
 build/
+build_*/
 *.exe
 *.dll
 case_output.stl
@@ -11,10 +12,11 @@ model_export.stl
 model_export.obj
 selftest_tmp.*
 selftest_*.obj
-gui_shots/
-gui_shots_color/
+gui_shots*/
 gui_extra.obj
 my_custom_name.obj
 *.log
 gui_log*.txt
 config.bak
+imgui.ini
+.~lock.*#

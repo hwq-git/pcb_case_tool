@@ -1,6 +1,7 @@
 # PCB Case Tool
 
-一个轻量级 3D 工具：**查看 STL/OBJ 文件** + **参数化建模并导出 STL/OBJ 用于 3D 打印**。
+一个轻量级 3D 工具：**查看 3D 文件** + **参数化建模并导出用于 3D 打印**。
+查看/导出支持 **STL / OBJ / PLY / OFF / glTF(.gltf) / GLB** 六种格式。
 内置 5 种形状预设：矩形 PCB 外壳、球体、椭球体、键盘按钮、带开孔平板（笔记本 A/B/C/D 面）。
 
 - 窗口内自带状态栏与消息历史，不开控制台也能看到加载结果、报错和导出结果（按 **H** 看窗口内帮助）。
@@ -8,13 +9,14 @@
 - 支持多文件拖放并排查看、单个/全部切换、整体或分件导出、另存为自定义文件名。
 - **颜色渲染**：OBJ 顶点色（`v x y z r g b`）与 MTL `Kd` 材质色可直接显示；外壳/板子/模型/网格颜色也能在 ini 里配置，按 **C** 一键切换。
 
-纯 C++11（无第三方 UI 库，HUD 用 Windows GDI 生成文字纹理），复用自 `blackhole_simulation` 的 Vec3/Mat4 与轨道相机。
-在 i3-2370M + Intel HD 3000 老机器上通过 Mesa llvmpipe 软件渲染流畅运行。
+- **ImGui 参数面板（可选）**：按 **I** 打开，直接改外壳尺寸/形状/颜色并「应用并重建」；`config.ini` + 快捷键方案**始终保留**，编译时可用 `-DPCB_ENABLE_IMGUI=OFF` 关闭。
+- 纯 C++11；核心逻辑不依赖 UI 库，HUD 用 Windows GDI 生成文字纹理，ImGui 以 vendored 源码形式引入（v1.90.9, MIT），可一键去掉。
+- 在 i3-2370M + Intel HD 3000 老机器上通过 Mesa llvmpipe 软件渲染流畅运行。
 
 ## 快速开始
 
 ```bash
-# 编译（会自动跑一遍 97 项无头回归自检）
+# 编译（会自动跑一遍 121 项无头回归自检）
 ./build_mingw.sh
 
 # 运行（llvmpipe 软件渲染，必须走这个脚本）
@@ -28,6 +30,11 @@
 # 直接打开 3D 模型，可一次给多个（路径含中文/空格时用引号）
 ./run.sh "D:/模型/悟空.obj"
 ./run.sh a.stl b.obj
+./run.sh model.ply demo.glb config_sphere.ini   # 新格式也可直接打开
+
+# 不编译 ImGui 面板（ini + 快捷键方案不受影响）
+cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF
+cmake --build build_noimgui -j4
 ```
 
 ## 操作
@@ -36,13 +43,14 @@
 |---|---|
 | 左键拖拽 / 右键拖拽 / 滚轮 | 旋转 / 平移 / 缩放 |
 | **F5** | 重载配置并重建外壳（同时回到建模模式） |
-| **O** | 打开文件对话框（可多选 STL/OBJ） |
-| **拖放文件** | 把一个或多个 STL/OBJ 拖进窗口，多个模型自动并排 |
+| **O** | 打开文件对话框（可多选 6 种格式） |
+| **拖放文件** | 把一个或多个 3D 模型拖进窗口，多个模型自动并排 |
 | **[** / **]** | 多文件查看时切换上一个 / 下一个模型 |
 | **A** | 显示全部已加载模型 |
 | **S** / **E** | 快速导出 STL / OBJ；查看模式下导出**未简化的导入模型** |
 | **Shift+S** / **Shift+E** | 分件导出 `case_bottom` + `case_lid`（STL / OBJ） |
-| **Ctrl+S** | 另存为：自选文件名与 `.stl` / `.obj` 格式 |
+| **Ctrl+S** | 另存为：自选文件名与 `.stl` / `.obj` / `.ply` / `.off` / `.glb` / `.gltf` |
+| **I** | 打开 / 关闭 ImGui 参数面板（未编译时无效果） |
 | **C** | 顶点颜色开关：开=用 OBJ 顶点色 / MTL 材质色，关=统一颜色 |
 | W / B / K / G / R | 线框 / PCB 板 / 元件占位盒 / 地面网格 / 重置相机 |
 | **H** | 显示或隐藏窗口内帮助面板 |
@@ -55,6 +63,15 @@
 2. 运行 `./run.sh`，按 **F5** 重建，检查外壳是否包住板子、开孔位置对不对（底部消息栏会显示结果）。
 3. 满意后按 **S** 导出 `case_output.stl`；要分开打印顶盖和底盒就按 **Shift+S**。
 4. 想换文件名或导出 OBJ，按 **Ctrl+S** 在对话框里输入 `my_case.obj` 即可。
+
+## ImGui 参数面板（可选）
+
+按 **I** 打开面板，可改 `shape`、板尺寸、壁厚、安装柱、各形状参数与 5 种颜色，点「应用并重建」立即生效；
+「从 ini 重载」丢弃面板改动，重新读取配置文件。面板里还能选择已加载模型、切换单件/全部、选择格式导出。
+
+- **替代方案始终保留**：不点面板也能照旧「改 ini → F5」；面板不会写回 ini。
+- **可关闭**：CMake 选项 `-DPCB_ENABLE_IMGUI=OFF` 会在编译时移除面板，`ui_panel.cpp` 的接口变成无副作用的空实现，快捷键一切照常。
+- **实现**：vendored 官方 ImGui v1.90.9（`third_party/imgui/`，MIT License），GLFW + OpenGL3 后端；为避免本机 `glfw3.dll` 的回调安装崩溃，事件由 `main.cpp` 显式转发，中文字体用 `C:/Windows/Fonts/simhei.ttf`。
 
 ## config.ini 说明
 
@@ -130,6 +147,20 @@ grid_color    = #3F3F52      # 地面网格
 - **导出**：OBJ 会把颜色写成 `v x y z r g b` 扩展语法，本工具回读无损；STL 格式不携带颜色。
 - **演示**：`./run.sh config_colors.ini`（彩色外壳），或把 `test_color_model.obj`（MTL 材质色）、`test_vertex_color.obj`（顶点色）拖进窗口。
 
+## 3D 格式支持
+
+| 格式 | 载入 | 导出 | 说明 |
+|---|---|---|---|
+| STL | 二进制 + ASCII | 二进制 | 无颜色 |
+| OBJ | `v/vt/vn`、负索引、BOM/CRLF | `v` / `vn` / `f`，含顶点色扩展 | MTL 只读 `Kd` |
+| PLY | ASCII + binary_little_endian | ASCII | 颜色写 `uchar red/green/blue`，多边形按 fan 三角化 |
+| OFF | OFF / COFF / NOFF | OFF / COFF | COFF 保留颜色 |
+| glTF 2.0 | `.gltf`（data URI 或同目录 `.bin`） | 内嵌 base64 buffer | 读 POSITION/NORMAL/COLOR_0/索引、节点 matrix/TRS |
+| GLB | glTF 2.0 二进制容器 | 完整 GLB 容器 | 同上，文件更小 |
+
+`demo_model.ply/.off/.glb/.gltf` 是同一钻石模型的四份演示文件，可直接拖放或用 `python gui_capture.py gui_shots_new formats` 实拍。
+glTF 读取是实用子集：只处理三角形列表（mode=4），不支持贴图 / 法线贴图 / 骨骼动画 / 多场景选择。
+
 ## 预览
 
 | 窗口内状态栏 | 侧壁圆/三角孔 | 平板圆/六边形孔 | 颜色渲染 |
@@ -141,14 +172,16 @@ grid_color    = #3F3F52      # 地面网格
 - **轮廓条带化开孔**：把每个开孔轮廓按顶点 u 坐标切成竖条，条内孔上下边界是直线段，据此生成带斜面的六面体墙段。圆孔得到的是多边形棱柱孔壁（不是阶梯），全程零外部几何依赖。
 - **窗口内 HUD**：Windows GDI 画中文文字到 32bpp DIB，整块上传为 OpenGL 纹理，用屏幕空间 quad 叠加；不引入字体文件或 UI 库。
 - **分件生成**：`buildCaseParts()` 分别产出底盒与顶盖，整体导出就是二者合并。
-- **索引网格**：统一的顶点/法线/可选颜色 + 三角形索引；STL 二进制/ASCII 载入，OBJ 支持 `v/vt/vn`、四边形三角化、负索引、UTF-8 BOM/CRLF、顶点色与 MTL `Kd`。颜色作为 location=2 的顶点属性进入同一个 Blinn-Phong 着色器，无材质库依赖。
+- **分层**：`main.cpp` 只留渲染循环与交互；加载/导出分派在 `mesh_io.cpp`，新格式在 `ply_off_io.cpp` / `gltf_io.cpp`，模型列表、简化、排布、导出网格收集在 `model_manager.cpp`，全部无头可测。
+- **索引网格**：统一的顶点/法线/可选颜色 + 三角形索引；STL、OBJ、PLY、OFF、glTF/GLB 各自解析后归一到同一结构。颜色作为 location=2 的顶点属性进入同一个 Blinn-Phong 着色器。
 - **大模型自动简化**：超 4 万面用顶点聚类简化**仅用于显示**；导出导入模型时写回的是未简化的原始网格。
 
 ## 回归自检与实拍
 
 ```bash
-./build/selftest.exe              # 97 项：配置、绕序、开孔射线验证、STL/OBJ 回读、分件一致性、中文路径
+./build/selftest.exe              # 121 项：配置、绕序、开孔射线、6 种格式回读、颜色链路、模型管理模块
 python gui_capture.py gui_shots   # 启动窗口、模拟按键/多文件拖放/另存为，逐场景截 PNG
+python gui_capture.py gui_shots_new imgui formats  # ImGui 面板开关 + 四种新格式并排加载
 ```
 
 `build_mingw.sh` 每次编译都会自动跑 `selftest`，失败即中断构建。
@@ -162,19 +195,28 @@ python gui_capture.py gui_shots   # 启动窗口、模拟按键/多文件拖放/
 - 查看器**不编辑导入的网格**：无选择、无变换、无网格修复、无测量；渲染是单方向光 Blinn-Phong，支持顶点色 / MTL `Kd`，但**不支持贴图、法线贴图、镜面反射贴图等完整 MTL 材质**。
 - 颜色按顶点存储：多模型合并时缺色的一方补白；大网格简化后颜色按三角形取均值。STL 不携带颜色。
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅。
-- **GUI 参数编辑面板仍未提供**：改参数依旧是「改 ini → 按 F5」；这是有意保留的设计。
+- **GUI 参数面板已可选提供**（按 I），改 ini + F5 仍是默认、始终可用的工作流；面板不会写回 ini。
+- glTF 读取是实用子集：不支持贴图 / 法线贴图 / 骨骼动画 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）。
 
 ## 文件结构
 
 ```
-main.cpp              渲染循环、轨道相机、交互、加载/导出入口
+main.cpp              渲染循环、轨道相机、交互与快捷键（加载/导出已拆出）
+mesh_io.h/cpp         6 种格式的统一加载/导出分派、文件对话框过滤器
+mesh_formats.h        PLY / OFF / glTF / GLB 接口声明
+ply_off_io.cpp        PLY（ASCII + 二进制）/ OFF（COFF/NOFF）读写
+gltf_io.cpp           glTF 2.0 极简 JSON 解析、GLB 容器、base64 buffer、COLOR_0
+model_manager.h/cpp   模型列表、简化显示/原始导出、并排、切换、导出网格收集
+ui_panel.h/cpp        ImGui 参数面板（可关闭，关闭后为 no-op）
+third_party/imgui/    vendored ImGui v1.90.9（MIT，GLFW + OpenGL3 后端）
 hud.h/cpp             窗口内状态栏 / 消息历史 / 帮助面板（GDI 文字纹理）
 file_dialog.h/cpp     Windows 原生打开 / 另存为对话框（UTF-8 路径）
 mesh.h/cpp            网格结构、几何图元、STL/OBJ 读写、简化
 case_builder.h/cpp    配置解析、轮廓开孔、五种形状、分件生成
 math3d.h              Vec3 / Mat4（复用自黑洞项目）
-selftest.cpp          无头回归自检（纳入构建）
+selftest.cpp          121 项无头回归自检（纳入构建）
 gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL）
+demo_model.*          同一模型的 PLY / OFF / glTF / GLB 四份演示文件
 config*.ini           默认配置与各种示例
 TUTORIAL.md           配置预设与建模教程
 PROJECT_STATUS.md     完整状态与踩坑记录

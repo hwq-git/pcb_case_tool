@@ -573,12 +573,3 @@ bool saveOBJ(const std::string& path, const Mesh& m, std::string* err) {
     return true;
 }
 
-bool saveMeshAuto(const std::string& path, const Mesh& m, std::string* err) {
-    size_t dot=path.find_last_of('.');
-    std::string ext=(dot==std::string::npos)?"":path.substr(dot+1);
-    for (char& c:ext) c=(char)std::tolower((unsigned char)c);
-    if (ext=="stl") return saveSTL(path,m,err);
-    if (ext=="obj") return saveOBJ(path,m,err);
-    if (err) *err="未知导出格式 ."+ext+"（仅支持 .stl / .obj）";
-    return false;
-}

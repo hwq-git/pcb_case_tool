@@ -1,0 +1,518 @@
+// glTF 2.0 / GLB 读写（内嵌极简 JSON 解析，无第三方依赖）
+#include "mesh_formats.h"
+#include "math3d.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iomanip>
+#include <map>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+// ---------- 极简 JSON ----------
+struct JV {
+    enum Type { Null, Bool, Num, Str, Arr, Obj } type=Null;
+    bool b=false;
+    double num=0;
+    std::string str;
+    std::vector<JV> arr;
+    std::map<std::string,JV> obj;
+    const JV& get(const char* key) const {
+        static const JV empty;
+        if (type!=Obj) return empty;
+        std::map<std::string,JV>::const_iterator it=obj.find(key);
+        return it==obj.end()?empty:it->second;
+    }
+    bool has(const char* key) const {
+        return type==Obj && obj.find(key)!=obj.end();
+    }
+    int asInt(int def=0) const { return type==Num?(int)num:def; }
+    double asDouble(double def=0) const { return type==Num?num:def; }
+    std::string asStr() const { return type==Str?str:std::string(); }
+};
+
+struct JP {
+    const std::string& s;
+    size_t i=0;
+    explicit JP(const std::string& text):s(text) {}
+    void ws() { while (i<s.size() && std::isspace((unsigned char)s[i])) ++i; }
+    bool literal(const char* lit) {
+        size_t n=std::strlen(lit);
+        if (s.compare(i,n,lit)!=0) return false;
+        i+=n; return true;
+    }
+    void utf8(unsigned cp, std::string& out) {
+        if (cp<0x80) out.push_back((char)cp);
+        else if (cp<0x800) { out.push_back((char)(0xC0|(cp>>6))); out.push_back((char)(0x80|(cp&0x3F))); }
+        else { out.push_back((char)(0xE0|(cp>>12))); out.push_back((char)(0x80|((cp>>6)&0x3F))); out.push_back((char)(0x80|(cp&0x3F))); }
+    }
+    bool parseString(std::string& out) {
+        ws();
+        if (i>=s.size()||s[i]!='"') return false;
+        ++i; out.clear();
+        while (i<s.size()) {
+            char c=s[i++];
+            if (c=='"') return true;
+            if (c!='\\') { out.push_back(c); continue; }
+            if (i>=s.size()) return false;
+            char e=s[i++];
+            if (e=='"') out.push_back('"');
+            else if (e=='\\') out.push_back('\\');
+            else if (e=='/') out.push_back('/');
+            else if (e=='b') out.push_back('\b');
+            else if (e=='f') out.push_back('\f');
+            else if (e=='n') out.push_back('\n');
+            else if (e=='r') out.push_back('\r');
+            else if (e=='t') out.push_back('\t');
+            else if (e=='u' && i+4<=s.size()) {
+                unsigned cp=(unsigned)std::strtoul(s.substr(i,4).c_str(),nullptr,16);
+                i+=4; utf8(cp,out);
+            } else return false;
+        }
+        return false;
+    }
+    bool parseValue(JV& v) {
+        ws();
+        if (i>=s.size()) return false;
+        char c=s[i];
+        if (c=='{') {
+            ++i; v.type=JV::Obj;
+            ws(); if (i<s.size()&&s[i]=='}') { ++i; return true; }
+            while (i<s.size()) {
+                std::string key;
+                if (!parseString(key)) return false;
+                ws(); if (i>=s.size()||s[i]!=':') return false; ++i;
+                JV child; if (!parseValue(child)) return false;
+                v.obj[key]=child;
+                ws(); if (i<s.size()&&s[i]==',') { ++i; continue; }
+                if (i<s.size()&&s[i]=='}') { ++i; return true; }
+                return false;
+            }
+            return false;
+        }
+        if (c=='[') {
+            ++i; v.type=JV::Arr;
+            ws(); if (i<s.size()&&s[i]==']') { ++i; return true; }
+            while (i<s.size()) {
+                JV child; if (!parseValue(child)) return false;
+                v.arr.push_back(child);
+                ws(); if (i<s.size()&&s[i]==',') { ++i; continue; }
+                if (i<s.size()&&s[i]==']') { ++i; return true; }
+                return false;
+            }
+            return false;
+        }
+        if (c=='"') { v.type=JV::Str; return parseString(v.str); }
+        if (literal("true"))  { v.type=JV::Bool; v.b=true;  return true; }
+        if (literal("false")) { v.type=JV::Bool; v.b=false; return true; }
+        if (literal("null"))  { v.type=JV::Null; return true; }
+        char* end=nullptr;
+        double d=std::strtod(s.c_str()+i,&end);
+        if (end==s.c_str()+i) return false;
+        v.type=JV::Num; v.num=d; i=(size_t)(end-s.c_str());
+        return true;
+    }
+};
+
+// ---------- base64 ----------
+static const char* B64="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static std::string b64encode(const unsigned char* p, size_t n) {
+    std::string out;
+    for (size_t i=0;i<n;i+=3) {
+        unsigned a=p[i], b=(i+1<n)?p[i+1]:0, c=(i+2<n)?p[i+2]:0;
+        out.push_back(B64[a>>2]);
+        out.push_back(B64[((a&3)<<4)|(b>>4)]);
+        out.push_back(i+1<n?B64[((b&15)<<2)|(c>>6)]:'=');
+        out.push_back(i+2<n?B64[c&63]:'=');
+    }
+    return out;
+}
+static bool b64decode(const std::string& s, std::vector<unsigned char>& out) {
+    int vals[256]; std::memset(vals,-1,sizeof(vals));
+    for (int i=0;i<64;++i) vals[(unsigned char)B64[i]]=i;
+    int acc=0, bits=0;
+    for (size_t i=0;i<s.size();++i) {
+        unsigned char ch=(unsigned char)s[i];
+        if (std::isspace(ch)||ch=='=') continue;
+        if (vals[ch]<0) return false;
+        acc=(acc<<6)|vals[ch]; bits+=6;
+        if (bits>=8) { bits-=8; out.push_back((unsigned char)((acc>>bits)&0xFF)); }
+    }
+    return true;
+}
+
+static bool readAll(const std::string& path, std::vector<unsigned char>& data, std::string* err) {
+    std::ifstream f=openMeshFile(path,std::ios::binary);
+    if (!f) { if(err) *err="无法打开文件: "+path; return false; }
+    f.seekg(0,std::ios::end); std::streamoff n=f.tellg(); f.seekg(0,std::ios::beg);
+    if (n<=0) { if(err) *err="文件为空"; return false; }
+    data.resize((size_t)n);
+    f.read((char*)data.data(),n);
+    if (!f) { if(err) *err="读取文件失败"; return false; }
+    return true;
+}
+static uint32_t u32(const unsigned char* p) {
+    return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
+}
+static size_t compSize(int ct) {
+    if (ct==5120||ct==5121) return 1;
+    if (ct==5122||ct==5123) return 2;
+    if (ct==5125||ct==5126) return 4;
+    return 0;
+}
+static float compFloat(const unsigned char* p, int ct, bool normalize) {
+    switch (ct) {
+        case 5120: return (float)*(const signed char*)p/(normalize?127.0f:1.0f);
+        case 5121: return (float)*(const unsigned char*)p/(normalize?255.0f:1.0f);
+        case 5122: return (float)*(const short*)p/(normalize?32767.0f:1.0f);
+        case 5123: return (float)*(const unsigned short*)p/(normalize?65535.0f:1.0f);
+        case 5125: return (float)*(const unsigned int*)p;
+        case 5126: return *(const float*)p;
+        default: return 0.0f;
+    }
+}
+static int compCount(const std::string& t) {
+    if (t=="SCALAR") return 1;
+    if (t=="VEC2") return 2;
+    if (t=="VEC3") return 3;
+    if (t=="VEC4") return 4;
+    return 0;
+}
+struct AccessorInfo { size_t base=0, stride=0, count=0, comp=0, ncomp=0; };
+static bool accessorInfo(const JV& root, int idx, AccessorInfo& ai, std::string* err) {
+    const JV& accessors=root.get("accessors");
+    if (idx<0 || (size_t)idx>=accessors.arr.size()) return false;
+    const JV& a=accessors.arr[idx];
+    int bv=a.get("bufferView").asInt(-1);
+    const JV& views=root.get("bufferViews");
+    if (bv<0 || (size_t)bv>=views.arr.size()) return false;
+    ai.comp=(size_t)compSize(a.get("componentType").asInt(5126));
+    ai.ncomp=(size_t)compCount(a.get("type").asStr());
+    if (!ai.comp||!ai.ncomp) return false;
+    ai.count=(size_t)std::max(0,a.get("count").asInt(0));
+    const JV& view=views.arr[bv];
+    ai.base=(size_t)std::max(0,view.get("byteOffset").asInt(0))
+           +(size_t)std::max(0,a.get("byteOffset").asInt(0));
+    ai.stride=(size_t)std::max(0,view.get("byteStride").asInt(0));
+    if (!ai.stride) ai.stride=ai.comp*ai.ncomp;
+    if (!ai.count) { if(err) *err="glTF accessor count 为 0"; return false; }
+    return true;
+}
+static bool readVec3Accessor(const JV& root, const std::vector<unsigned char>& bin,
+                             int idx, std::vector<Vec3>& out, bool normalize, std::string* err) {
+    AccessorInfo ai;
+    if (!accessorInfo(root,idx,ai,err)) return false;
+    if (ai.base+ai.stride*(ai.count-1)+ai.comp*(ai.ncomp-1)+ai.comp>bin.size()) {
+        if(err) *err="glTF 顶点数据越界";
+        return false;
+    }
+    int ct=root.get("accessors").arr[idx].get("componentType").asInt(5126);
+    out.resize(ai.count);
+    for (size_t i=0;i<ai.count;++i) {
+        const unsigned char* p=bin.data()+ai.base+i*ai.stride;
+        out[i]=Vec3(compFloat(p,ct,normalize),
+                    compFloat(p+ai.comp,ct,normalize),
+                    compFloat(p+2*ai.comp,ct,normalize));
+    }
+    return true;
+}
+static bool readIndexAccessor(const JV& root, const std::vector<unsigned char>& bin,
+                              int idx, std::vector<uint32_t>& out, std::string* err) {
+    AccessorInfo ai;
+    if (!accessorInfo(root,idx,ai,err)) return false;
+    if (ai.base+ai.stride*(ai.count-1)+ai.comp>bin.size()) {
+        if(err) *err="glTF 索引数据越界";
+        return false;
+    }
+    int ct=root.get("accessors").arr[idx].get("componentType").asInt(5123);
+    out.resize(ai.count);
+    for (size_t i=0;i<ai.count;++i)
+        out[i]=(uint32_t)compFloat(bin.data()+ai.base+i*ai.stride,ct,false);
+    return true;
+}
+
+static Vec3 applyMat4(const Mat4& m, const Vec3& p) {
+    return Vec3(m.m[0]*p.x+m.m[4]*p.y+m.m[8]*p.z+m.m[12],
+                m.m[1]*p.x+m.m[5]*p.y+m.m[9]*p.z+m.m[13],
+                m.m[2]*p.x+m.m[6]*p.y+m.m[10]*p.z+m.m[14]);
+}
+static Mat4 nodeMatrix(const JV& node) {
+    const JV& mat=node.get("matrix");
+    Mat4 m;
+    if (mat.arr.size()==16) {
+        for (int i=0;i<16;++i) m.m[i]=(float)mat.arr[i].asDouble();
+        return m;
+    }
+    const std::vector<JV>& t=node.get("translation").arr;
+    const std::vector<JV>& s=node.get("scale").arr;
+    const std::vector<JV>& q=node.get("rotation").arr;
+    float tx=t.size()>0?(float)t[0].asDouble():0;
+    float ty=t.size()>1?(float)t[1].asDouble():0;
+    float tz=t.size()>2?(float)t[2].asDouble():0;
+    float sx=s.size()>0?(float)s[0].asDouble():1;
+    float sy=s.size()>1?(float)s[1].asDouble():1;
+    float sz=s.size()>2?(float)s[2].asDouble():1;
+    Mat4 R;
+    if (q.size()==4) {
+        float x=(float)q[0].asDouble(),y=(float)q[1].asDouble(),z=(float)q[2].asDouble(),w=(float)q[3].asDouble();
+        R.m[0]=1-2*(y*y+z*z); R.m[1]=2*(x*y+z*w);     R.m[2]=2*(x*z-y*w);
+        R.m[4]=2*(x*y-z*w);   R.m[5]=1-2*(x*x+z*z);   R.m[6]=2*(y*z+x*w);
+        R.m[8]=2*(x*z+y*w);   R.m[9]=2*(y*z-x*w);     R.m[10]=1-2*(x*x+y*y);
+    }
+    return Mat4::translate(tx,ty,tz)*R*Mat4::scale(sx,sy,sz);
+}
+
+static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>& bin,
+                               int meshIdx, const Mat4& transform, Mesh& out, std::string* err) {
+    const JV& meshes=root.get("meshes");
+    if (meshIdx<0||(size_t)meshIdx>=meshes.arr.size()) return;
+    const JV& prims=meshes.arr[meshIdx].get("primitives");
+    for (size_t pi=0;pi<prims.arr.size();++pi) {
+        const JV& prim=prims.arr[pi];
+        int mode=prim.get("mode").asInt(4);
+        if (mode!=4) continue;                     // 只处理三角形列表
+        int posIdx=prim.get("attributes").get("POSITION").asInt(-1);
+        std::vector<Vec3> pos,nor,col;
+        std::vector<uint32_t> ids;
+        if (!readVec3Accessor(root,bin,posIdx,pos,false,err)) continue;
+        int norIdx=prim.get("attributes").get("NORMAL").asInt(-1);
+        bool hasNor=norIdx>=0 && readVec3Accessor(root,bin,norIdx,nor,false,nullptr)
+                    && nor.size()==pos.size();
+        int colIdx=prim.get("attributes").get("COLOR_0").asInt(-1);
+        bool hasCol=colIdx>=0 && readVec3Accessor(root,bin,colIdx,col,true,nullptr)
+                    && col.size()==pos.size();
+        int idxIdx=prim.get("indices").asInt(-1);
+        if (idxIdx>=0) {
+            if (!readIndexAccessor(root,bin,idxIdx,ids,err)) continue;
+        } else {
+            ids.resize(pos.size());
+            for (size_t k=0;k<ids.size();++k) ids[k]=(uint32_t)k;
+        }
+        // 没有顶点色时用材质 baseColorFactor 上色
+        if (!hasCol) {
+            int matIdx=prim.get("material").asInt(-1);
+            const JV& mats=root.get("materials");
+            if (matIdx>=0 && (size_t)matIdx<mats.arr.size()) {
+                const JV& bc=mats.arr[matIdx].get("pbrMetallicRoughness").get("baseColorFactor");
+                if (bc.arr.size()>=3) {
+                    col.assign(pos.size(),Vec3((float)bc.arr[0].asDouble(),
+                                               (float)bc.arr[1].asDouble(),
+                                               (float)bc.arr[2].asDouble()));
+                    hasCol=true;
+                }
+            }
+        }
+        for (size_t k=0;k<pos.size();++k) pos[k]=applyMat4(transform,pos[k]);
+        if (hasNor) for (size_t k=0;k<nor.size();++k) nor[k]=normalize(applyMat4(transform,nor[k]));
+        Mesh part;
+        for (size_t k=0;k+2<ids.size();k+=3) {
+            if (ids[k]>=pos.size()||ids[k+1]>=pos.size()||ids[k+2]>=pos.size()) continue;
+            uint32_t base=(uint32_t)part.pos.size();
+            for (int j=0;j<3;++j) {
+                uint32_t id=ids[k+j];
+                part.pos.push_back(pos[id]);
+                part.nor.push_back(hasNor?nor[id]:normalize(cross(pos[ids[k+1]]-pos[ids[k]],
+                                                                  pos[ids[k+2]]-pos[ids[k]])));
+                if (hasCol) part.col.push_back(col[id]);
+            }
+            part.idx.push_back(base); part.idx.push_back(base+1); part.idx.push_back(base+2);
+        }
+        mergeMesh(out,part);
+    }
+}
+static void visitNode(const JV& root, const std::vector<unsigned char>& bin,
+                      int nodeIdx, const Mat4& parent, Mesh& out, int depth, std::string* err) {
+    if (depth>32) return;
+    const JV& nodes=root.get("nodes");
+    if (nodeIdx<0||(size_t)nodeIdx>=nodes.arr.size()) return;
+    const JV& n=nodes.arr[nodeIdx];
+    Mat4 world=parent*nodeMatrix(n);
+    loadMeshPrimitives(root,bin,n.get("mesh").asInt(-1),world,out,err);
+    const JV& children=n.get("children");
+    for (size_t i=0;i<children.arr.size();++i)
+        visitNode(root,bin,children.arr[i].asInt(-1),world,out,depth+1,err);
+}
+
+} // namespace
+
+bool loadGLTF(const std::string& path, Mesh& out, std::string* err) {
+    out.clear();
+    std::vector<unsigned char> raw;
+    if (!readAll(path,raw,err)) return false;
+    std::string json;
+    std::vector<unsigned char> bin;
+    bool isGLB=raw.size()>=12 && u32(raw.data())==0x46546C67;
+    if (isGLB) {
+        if (u32(raw.data()+4)!=2) { if(err) *err="仅支持 glTF 2.0 GLB"; return false; }
+        size_t at=12;
+        while (at+8<=raw.size()) {
+            uint32_t len=u32(raw.data()+at), type=u32(raw.data()+at+4);
+            at+=8;
+            if (at+len>raw.size()) break;
+            if (type==0x4E4F534A) json.assign((const char*)raw.data()+at,len);
+            else if (type==0x004E4942) bin.assign(raw.data()+at,raw.data()+at+len);
+            at+=len;
+        }
+    } else {
+        json.assign((const char*)raw.data(),raw.size());
+    }
+    JV root; JP parser(json);
+    if (!parser.parseValue(root)||root.type!=JV::Obj) {
+        if(err) *err="glTF JSON 解析失败";
+        return false;
+    }
+    if (root.get("asset").get("version").asStr()!="2.0") {
+        if(err) *err="仅支持 glTF 2.0";
+        return false;
+    }
+    if (bin.empty()) {
+        const JV& buffers=root.get("buffers");
+        if (!buffers.arr.empty()) {
+            const JV& b=buffers.arr[0];
+            std::string uri=b.get("uri").asStr();
+            const std::string prefix="data:application/octet-stream;base64,";
+            if (uri.compare(0,prefix.size(),prefix)==0) {
+                if (!b64decode(uri.substr(prefix.size()),bin)) {
+                    if(err) *err="glTF data URI 解码失败";
+                    return false;
+                }
+            } else if (!uri.empty()) {
+                size_t slash=path.find_last_of("\\/");
+                std::string dir=(slash==std::string::npos)?"":path.substr(0,slash+1);
+                if (!readAll(dir+uri,bin,err)) return false;
+            }
+        }
+    }
+    Mat4 identity;
+    const JV& scenes=root.get("scenes");
+    if (!scenes.arr.empty()) {
+        int si=root.get("scene").asInt(0);
+        if (si<0||(size_t)si>=scenes.arr.size()) si=0;
+        const JV& ns=scenes.arr[si].get("nodes");
+        for (size_t i=0;i<ns.arr.size();++i)
+            visitNode(root,bin,ns.arr[i].asInt(-1),identity,out,0,err);
+    } else {
+        const JV& nodes=root.get("nodes");
+        for (size_t i=0;i<nodes.arr.size();++i)
+            visitNode(root,bin,(int)i,identity,out,0,err);
+    }
+    if (out.idx.empty()) { if(err) *err="glTF 没有可读取的三角形"; return false; }
+    out.name=isGLB?"GLB":"glTF";
+    return true;
+}
+
+// ---------- 导出 ----------
+static void appendBytes(std::vector<unsigned char>& dst, const void* src, size_t n) {
+    const unsigned char* p=(const unsigned char*)src;
+    dst.insert(dst.end(),p,p+n);
+}
+static std::string gltfJson(const Mesh& m, size_t vCount, size_t posOff, size_t norOff,
+                            size_t colOff, size_t idxOff, size_t binSize, bool withColor) {
+    Vec3 lo(1e30f,1e30f,1e30f), hi(-1e30f,-1e30f,-1e30f);
+    for (size_t i=0;i<m.pos.size();++i) {
+        lo.x=std::min(lo.x,m.pos[i].x); lo.y=std::min(lo.y,m.pos[i].y); lo.z=std::min(lo.z,m.pos[i].z);
+        hi.x=std::max(hi.x,m.pos[i].x); hi.y=std::max(hi.y,m.pos[i].y); hi.z=std::max(hi.z,m.pos[i].z);
+    }
+    std::ostringstream o;
+    o << std::setprecision(9);
+    o << "{\"asset\":{\"version\":\"2.0\",\"generator\":\"PCB Case Tool\"},"
+      << "\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],"
+      << "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1";
+    if (withColor) o << ",\"COLOR_0\":2";
+    o << "},\"indices\":" << (withColor?3:2) << ",\"material\":0}]}],"
+      << "\"materials\":[{\"doubleSided\":true,\"pbrMetallicRoughness\":{"
+      << "\"baseColorFactor\":[1,1,1,1],\"metallicFactor\":0,\"roughnessFactor\":0.85}}],"
+      << "\"buffers\":[{\"byteLength\":" << binSize << "}],"
+      << "\"bufferViews\":["
+      << "{\"buffer\":0,\"byteOffset\":" << posOff << ",\"byteLength\":" << vCount*12 << ",\"target\":34962},"
+      << "{\"buffer\":0,\"byteOffset\":" << norOff << ",\"byteLength\":" << vCount*12 << ",\"target\":34962}";
+    if (withColor)
+        o << ",{\"buffer\":0,\"byteOffset\":" << colOff << ",\"byteLength\":" << vCount*12 << ",\"target\":34962}";
+    o << ",{\"buffer\":0,\"byteOffset\":" << idxOff << ",\"byteLength\":" << m.idx.size()*4
+      << ",\"target\":34963}],"
+      << "\"accessors\":["
+      << "{\"bufferView\":0,\"componentType\":5126,\"count\":" << vCount
+      << ",\"type\":\"VEC3\",\"min\":[" << lo.x << ',' << lo.y << ',' << lo.z << "]"
+      << ",\"max\":[" << hi.x << ',' << hi.y << ',' << hi.z << "]},"
+      << "{\"bufferView\":1,\"componentType\":5126,\"count\":" << vCount << ",\"type\":\"VEC3\"}";
+    if (withColor)
+        o << ",{\"bufferView\":2,\"componentType\":5126,\"count\":" << vCount << ",\"type\":\"VEC3\"}";
+    o << ",{\"bufferView\":" << (withColor?3:2) << ",\"componentType\":5125,\"count\":"
+      << m.idx.size() << ",\"type\":\"SCALAR\"}]}";
+    return o.str();
+}
+static bool buildGLBBuffer(const Mesh& m, std::vector<unsigned char>& bin,
+                           size_t& vCount, size_t& pOff, size_t& nOff, size_t& cOff, size_t& iOff,
+                           bool withColor) {
+    vCount=m.pos.size();
+    pOff=bin.size();
+    for (size_t i=0;i<m.pos.size();++i) appendBytes(bin,&m.pos[i],12);
+    nOff=bin.size();
+    for (size_t i=0;i<m.pos.size();++i) appendBytes(bin,&m.nor[i],12);
+    if (withColor) {
+        cOff=bin.size();
+        for (size_t i=0;i<m.pos.size();++i) appendBytes(bin,&m.col[i],12);
+    } else cOff=0;
+    iOff=bin.size();
+    for (size_t i=0;i<m.idx.size();++i) appendBytes(bin,&m.idx[i],4);
+    return true;
+}
+
+bool saveGLB(const std::string& path, const Mesh& m, std::string* err) {
+    if (m.pos.empty()||m.idx.size()%3!=0||m.nor.size()!=m.pos.size()) {
+        if(err) *err="网格数据不完整，无法导出 GLB";
+        return false;
+    }
+    bool withColor=m.hasColors();
+    std::vector<unsigned char> bin;
+    size_t vc=0,p=0,n=0,c=0,ix=0;
+    buildGLBBuffer(m,bin,vc,p,n,c,ix,withColor);
+    std::string json=gltfJson(m,vc,p,n,c,ix,bin.size(),withColor);
+    while (json.size()%4) json.push_back(' ');
+    while (bin.size()%4) bin.push_back(0);
+    std::ofstream f=saveMeshFile(path,std::ios::binary);
+    if (!f) { if(err) *err="无法写入: "+path; return false; }
+    uint32_t total=12+8+(uint32_t)json.size()+8+(uint32_t)bin.size();
+    uint32_t hdr[3]={0x46546C67,2,total};
+    f.write((const char*)hdr,12);
+    uint32_t jh[2]={(uint32_t)json.size(),0x4E4F534A};
+    f.write((const char*)jh,8); f.write(json.data(),(std::streamsize)json.size());
+    uint32_t bh[2]={(uint32_t)bin.size(),0x004E4942};
+    f.write((const char*)bh,8); f.write((const char*)bin.data(),(std::streamsize)bin.size());
+    if (!f.good()) { if(err) *err="写入 GLB 失败"; return false; }
+    return true;
+}
+
+bool saveGLTF(const std::string& path, const Mesh& m, std::string* err) {
+    if (m.pos.empty()||m.idx.size()%3!=0||m.nor.size()!=m.pos.size()) {
+        if(err) *err="网格数据不完整，无法导出 glTF";
+        return false;
+    }
+    bool withColor=m.hasColors();
+    std::vector<unsigned char> bin;
+    size_t vc=0,p=0,n=0,c=0,ix=0;
+    buildGLBBuffer(m,bin,vc,p,n,c,ix,withColor);
+    std::string json=gltfJson(m,vc,p,n,c,ix,bin.size(),withColor);
+    // 把 buffers[0] 改写为内嵌 data URI
+    const std::string needle="\"buffers\":[{\"byteLength\":";
+    size_t at=json.find(needle);
+    if (at==std::string::npos) { if(err) *err="glTF JSON 构造失败"; return false; }
+    size_t lenStart=at+needle.size();
+    size_t lenEnd=json.find('}',lenStart);
+    std::string uri="data:application/octet-stream;base64,"+b64encode(bin.data(),bin.size());
+    json.replace(at,lenEnd-at+1,
+        "\"buffers\":[{\"byteLength\":"+std::to_string(bin.size())+",\"uri\":\""+uri+"\"}");
+    std::ofstream f=saveMeshFile(path,std::ios::out|std::ios::binary);
+    if (!f) { if(err) *err="无法写入: "+path; return false; }
+    f.write(json.data(),(std::streamsize)json.size());
+    if (!f.good()) { if(err) *err="写入 glTF 失败"; return false; }
+    return true;
+}
