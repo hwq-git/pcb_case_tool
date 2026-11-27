@@ -1,8 +1,8 @@
 # PCB Case Tool — 新分支交接文档
 
-> **用途**：`dev/next-stage` 分支的接手入口，读完本文再动手；完整历史、踩坑与文件索引见 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)。
-> **分支**：`dev/next-stage`，本轮基线 `c0821b6`（颜色渲染 + 交接文档）；本轮改动已提交为 `ab440cf`。
-> **更新时间**：2026-11-27（ImGui 可选面板 + main.cpp 分层 + 6 种格式）。工作区干净。
+> **用途**：`dev/3d-slicing` 分支的接手入口，读完本文再动手；完整历史、踩坑与文件索引见 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)。
+> **分支**：`dev/3d-slicing`，从 `dev/next-stage` 的 `f1ef23f` 切出；本轮新增 3D 打印切片功能。
+> **更新时间**：2026-11-27（3D 切片：层轮廓预览 + G-code / SVG / DXF 导出，自检扩到 142 项）。
 
 ---
 
@@ -25,7 +25,8 @@
 - **参数化建模**：`config.ini` 控制板尺寸、安装孔、矩形/圆/椭圆/多边形开孔；5 种形状预设；底盒与顶盖分件导出。
 - **颜色渲染**：OBJ 顶点色 `v x y z r g b`、MTL `Kd`、PLY uchar 颜色、COFF、glTF `COLOR_0` / `baseColorFactor`；ini 配色 F5 生效；**C** 切换自带颜色与统一颜色。
 - **ImGui 参数面板（可选）**：按 **I** 打开/关闭；直接编辑 shape、尺寸、颜色并「应用并重建」，「从 ini 重载」回到配置文件；面板内可选模型与导出格式。不写回 ini。
-- **交互**：左键转 / 右键平移 / 滚轮缩放；`F5` 重建、`O` 打开、`[ ]` 切换、`A` 全部、`S/E` 导出、`Shift+S/E` 分件、`Ctrl+S` 另存为、`C` 颜色、`W/B/K/G/R/H`、`I` ImGui。
+- **3D 打印切片**：按 **L** 沿模型 Y 轴切片并叠加层轮廓预览（橙色当前层 / 蓝色相邻层，首次落在中间层），`,` / `.` 翻层，**F6** 重切；**P** 导出 G-code（外壳偏移 + 光栅填充 + 顶底实心 + 挤出量 E），**Shift+P** / **Ctrl+Shift+P** 导出 SVG / DXF 叠层轮廓。切片用未简化原始网格；模型 Y → 打印机 Z，G-code 毫米 / M82 / G28 / `;LAYER:n` / M84。
+- **交互**：左键转 / 右键平移 / 滚轮缩放；`F5` 重建、`O` 打开、`[ ]` 切换、`A` 全部、`S/E` 导出、`Shift+S/E` 分件、`Ctrl+S` 另存为、`C` 颜色、`W/B/K/G/R/H`、`I` ImGui、`L/F6/,/.` 切片、`P` 切片导出。
 - **窗口内 HUD**：GDI 画中文到纹理 + 屏幕空间 quad，顶部信息条、底部消息历史、按 H 帮助面板。
 - **分层**：`mesh_io.cpp` 统一格式分派，`ply_off_io.cpp` / `gltf_io.cpp` 新格式，`model_manager.cpp` 模型集合管理；`main.cpp` 只剩渲染与交互。
 
@@ -43,6 +44,7 @@ cd pcb_case_tool
 ./run.sh config_colors.ini         # 彩色外壳演示
 ./run.sh demo_model.ply demo_model.glb   # 新格式直接打开
 python gui_capture.py gui_shots_new imgui formats
+python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片预览/导出/面板实拍
 ```
 
 **五个硬性注意**：
@@ -50,16 +52,18 @@ python gui_capture.py gui_shots_new imgui formats
 1. **必须 `./run.sh` 启动**：直接双击 exe 会走 ZINK/Vulkan 后端，窗口创建失败或黑屏。
 2. **编译前关掉正在运行的 `pcb_case.exe`**：exe 被占用时复制失败，会一直跑旧版本。
 3. `build_mingw.sh` 开头 `rm -rf build`：临时脚本放项目根目录，别放 build/。
-4. 构建脚本在复制 exe 前跑 `selftest.exe`（**121 项**），失败即中断、exe 不更新——这是设计不是故障。
+4. 构建脚本在复制 exe 前跑 `selftest.exe`（**142 项**），失败即中断、exe 不更新——这是设计不是故障。
 5. ImGui 后端**不能调用 `glfwSet*Callback`**（本机 `glfw3.dll` 会段错误）；事件从 `main.cpp` 回调显式转发给 `UiPanel::onKey/onChar/onMouse/onCursor/onScroll`。传给 `UiPanel::init` 的必须是 `GLFWwindow*`，不是 HWND。
 
 ---
 
 ## 4. 验证状态
 
-- `build_mingw.sh` 编译通过；`selftest` **121 通过 / 0 失败**（原 97 项 + 新格式与模型管理 24 项）。
-- 关闭 ImGui 的降级构建同样通过 121 项自检，exe 可正常启动。
-- GUI 实拍：`gui_shots_new/shot_imgui.png`（中文面板可见）、`shot_imgui_closed.png`（I 键关闭）、`shot_formats.png`（4 个新格式模型并排，状态栏「已加载 4 个文件，32 → 32 三角形；2 个含颜色」）。
+- `build_mingw.sh` 编译通过；`selftest` **142 通过 / 0 失败**（原 121 项 + 切片专项 21 项）。
+- 关闭 ImGui 的降级构建此前通过 121 项自检、exe 可正常启动；切片引擎不依赖 ImGui，`-DPCB_ENABLE_IMGUI=OFF` 下快捷键与导出仍可用（未针对 142 项重新跑降级构建）。
+- GUI 实拍：`gui_shots_new/shot_imgui.png`、`shot_imgui_closed.png`、`shot_formats.png`（上一轮）。
+- 切片实拍：`gui_shots_slice/shot_slice.png`（状态栏「切片 54/107 层」，模型腰部橙色/蓝色轮廓）、`shot_slice_next.png`、`shot_slice_off.png`、`shot_slice_export.png`（三种格式均导出成功）、`shot_slice_imgui.png`（面板顶部切片参数区）。
+- 临时自检产物 `selftest_slice.*` / `slice_output.*` / `tmp_*` 已加入 `.gitignore`。
 - 旧截图仍在 `gui_shots/`、`gui_shots_color/`。
 
 ---
@@ -73,16 +77,18 @@ python gui_capture.py gui_shots_new imgui formats
 - glTF 读取只处理三角形列表（mode=4），不读贴图/骨骼/多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）。
 - HUD 依赖 GDI（`gdi32`），文件对话框依赖 `comdlg32`；ImGui 中文字体依赖 `C:/Windows/Fonts/simhei.ttf`，缺失时退回内置英文字形。
 - `MAX_TRIS` 现在是 `ModelManager` 构造参数（默认 40000），不再硬编码在 `main.cpp`。
+- **切片是实用子集，不是完整切片器**：轮廓缝合依赖截面线段端点精确重合，自相交/非流形网格会得到错误轮廓；偏移用角平分线法，尖角会限幅。无回抽 / 多材料 / 支撑 / 打印速度分层 / 桥接；填充是单向光栅（层间不交替角度）。G-code 是「可打印的几何骨架」，生产前建议在专业切片软件里核对参数。
 - 文档与代码同步靠人工；无 CI。
 
 ---
 
 ## 6. 下一步建议（按性价比）
 
-1. 凹轮廓支持：按 even-odd 多区间生成实心段（不要为此引入 CSG 库）。
-2. `O` 键多选打开与另存为补一次 GUI 实拍；旧预览图用 `gui_capture.py` 重拍统一风格。
+1. 切片填充优化：层间交替角度、轮廓/填充搭接、回抽与首层附加实心，提升 G-code 实际可打印性。
+2. 凹轮廓支持：按 even-odd 多区间生成实心段（不要为此引入 CSG 库）。
 3. glTF 扩展：读外部 `.bin` 的多 buffer、贴图（需先确认需求）。
 4. ImGui 面板增加「保存当前参数到新 ini」按钮（当前只应用内存，不写回 ini）。
+5. 用 `-DPCB_ENABLE_IMGUI=OFF` 重新跑一次 142 项自检，确认切片在无面板构建下全绿。
 
 **接手前必读**：`PROJECT_STATUS.md` 第 1 节（不要重启的方向）与第 5 节（踩过的坑）；几何改动后必须跑 `selftest` 的绕序检查。
 
@@ -101,7 +107,8 @@ python gui_capture.py gui_shots_new imgui formats
 | `mesh.h/cpp` | 网格结构（含 `col`）、几何图元、STL/OBJ 读写、简化 |
 | `case_builder.h/cpp` | 配置解析（含颜色）、轮廓开孔、5 种形状、分件生成 |
 | `hud.h/cpp` / `file_dialog.h/cpp` | GDI 文字 HUD / Windows 原生文件对话框 |
-| `selftest.cpp` / `gui_capture.py` | 121 项无头自检 / GUI 实拍脚本 |
+| `slicer.h/cpp` | 3D 切片引擎：三角-平面求交、轮廓缝合/共线化简、外壳偏移、光栅填充、G-code/SVG/DXF，含 `slice_*` ini 解析 |
+| `selftest.cpp` / `gui_capture.py` | 142 项无头自检（含 21 项切片专项）/ GUI 实拍脚本 |
 | `demo_model.ply/.off/.glb/.gltf` | 同一模型的四种新格式演示文件 |
 | `config*.ini` | 默认与示例配置（含 `config_colors.ini`） |
 | `PROJECT_STATUS.md` / `HANDOVER.md` | 详细状态与本文 |

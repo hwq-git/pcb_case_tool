@@ -2,7 +2,7 @@
 """GUI 实拍工具：启动 pcb_case.exe，模拟按键/拖放，用 GDI 截屏写 PNG（无 PIL 依赖）。
 用法: python gui_capture.py <输出目录> [场景名...]
 场景: default / help / export / round_cutout / round_slot / multi / color_case / color_mtl / color_vc
-      / formats / imgui
+      / formats / imgui / slice / slice_export / slice_imgui
 """
 import ctypes
 import os
@@ -266,7 +266,8 @@ def main():
 
     for scene in scenes:
         print("[场景]", scene)
-        if scene in ("default", "help", "export", "multi", "saveas", "imgui", "formats"):
+        if scene in ("default", "help", "export", "multi", "saveas", "imgui", "formats",
+                     "slice", "slice_export", "slice_imgui"):
             app = App()
         elif scene == "round_cutout":
             app = App(["config_round_cutout.ini"])
@@ -337,6 +338,28 @@ def main():
                 app.shot(os.path.join(out, "shot_imgui.png"))
                 key(0x49)   # I：再次按下应关闭面板
                 app.shot(os.path.join(out, "shot_imgui_closed.png"))
+            elif scene == "slice":
+                key(0x4C)   # L：首次自动生成切片并叠加轮廓预览
+                time.sleep(3.0)   # 无优化构建的切片 + llvmpipe 首帧可能超过 0.35s
+                app.shot(os.path.join(out, "shot_slice.png"))
+                key(0xBE)   # . ：下一层（橙色当前层 / 蓝色相邻层）
+                time.sleep(1.0)
+                app.shot(os.path.join(out, "shot_slice_next.png"))
+                key(0x4C)   # L：关闭切片预览，拍对照图
+                time.sleep(1.0)
+                app.shot(os.path.join(out, "shot_slice_off.png"))
+            elif scene == "slice_export":
+                key(0x4C)   # L：确保切片已生成
+                key(0x50)   # P：G-code
+                key(0x50, shift=True)            # Shift+P：SVG
+                key(0x50, shift=True, ctrl=True) # Ctrl+Shift+P：DXF
+                app.shot(os.path.join(out, "shot_slice_export.png"))
+                for name in ("slice_output.gcode", "slice_output.svg", "slice_output.dxf"):
+                    p = os.path.join(ROOT, name)
+                    print("  %-20s %s" % (name, os.path.getsize(p) if os.path.exists(p) else "缺失!"))
+            elif scene == "slice_imgui":
+                key(0x49)   # I：打开 ImGui 参数面板（切片区默认展开在最上方）
+                app.shot(os.path.join(out, "shot_slice_imgui.png"))
             elif scene == "formats":
                 exts = ("ply", "off", "glb", "gltf")
                 paths = [os.path.join(ROOT, "demo_model." + e) for e in exts]

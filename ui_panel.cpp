@@ -40,6 +40,7 @@ void UiPanel::shutdown() {
     ImGui::DestroyContext();
 }
 void UiPanel::syncFrom(const CaseConfig& cfg) { mEdit=cfg; }
+void UiPanel::syncSliceFrom(const SliceConfig& cfg) { mSliceEdit=cfg; }
 void UiPanel::beginFrame() {
     if (!mReady) return;
     ImGui_ImplOpenGL3_NewFrame();
@@ -47,7 +48,7 @@ void UiPanel::beginFrame() {
     ImGui::NewFrame();
 }
 void UiPanel::draw(const CaseConfig& cfg, const std::vector<UiModelItem>& models,
-                   int active, const Callbacks& cb) {
+                   int active, const UiSliceInfo& slice, const Callbacks& cb) {
     if (!mReady || !mVisible) return;
     (void)cfg;
     static char exportExt[16]="stl";
@@ -63,6 +64,33 @@ void UiPanel::draw(const CaseConfig& cfg, const std::vector<UiModelItem>& models
     ImGui::SetNextWindowSize(ImVec2(430,620),ImGuiCond_FirstUseEver);
     ImGui::Begin("参数面板 (ImGui) - I 键关闭", &mVisible);
     ImGui::TextWrapped("修改后立即点「应用并重建」；ini 文件 + F5 热重载方案始终保留。");
+    ImGui::Separator();
+    if (ImGui::CollapsingHeader("3D 打印切片",ImGuiTreeNodeFlags_DefaultOpen)) {
+        ImGui::InputFloat("层高 (mm)", &mSliceEdit.layerHeight, 0.05f, 0.0f, "%.3f");
+        ImGui::InputFloat("线宽 (mm)", &mSliceEdit.lineWidth, 0.05f, 0.0f, "%.3f");
+        ImGui::InputInt("外壳圈数", &mSliceEdit.shellCount);
+        float pct = mSliceEdit.infillDensity * 100.0f;
+        if (ImGui::SliderFloat("填充密度 %", &pct, 0.0f, 100.0f, "%.0f%%"))
+            mSliceEdit.infillDensity = pct / 100.0f;
+        ImGui::InputFloat("填充角度 (度)", &mSliceEdit.infillAngle);
+        ImGui::InputInt("顶底实心层数", &mSliceEdit.solidLayers);
+        ImGui::Checkbox("G-code 中 XY 居中", &mSliceEdit.centerXY);
+        if (ImGui::Button("应用参数并重新切片") && cb.applySlice) cb.applySlice(mSliceEdit);
+        if (!slice.available) {
+            ImGui::TextDisabled("（按 L 生成切片预览；P 导出 G-code）");
+        } else {
+            int layer = slice.layer;
+            if (ImGui::SliderInt("预览层", &layer, 0, slice.count - 1) && cb.setSliceLayer)
+                cb.setSliceLayer(layer);
+            ImGui::TextDisabled("共 %d 层，当前层第 %d 层", slice.count, slice.layer + 1);
+        }
+        if (ImGui::Button("导出 G-code") && cb.exportSlice) cb.exportSlice(0);
+        ImGui::SameLine();
+        if (ImGui::Button("导出 SVG") && cb.exportSlice) cb.exportSlice(1);
+        ImGui::SameLine();
+        if (ImGui::Button("导出 DXF") && cb.exportSlice) cb.exportSlice(2);
+        ImGui::TextDisabled("模型 Y -> 打印机 Z；切片用未简化的原始网格");
+    }
     ImGui::Separator();
     if (ImGui::CollapsingHeader("外壳参数",ImGuiTreeNodeFlags_DefaultOpen)) {
         ImGui::Combo("shape", &shapeIdx, shapes, 5);
@@ -155,7 +183,9 @@ bool UiPanel::init(void*, const std::string&) { return false; }
 void UiPanel::shutdown() {}
 void UiPanel::syncFrom(const CaseConfig&) {}
 void UiPanel::beginFrame() {}
-void UiPanel::draw(const CaseConfig&, const std::vector<UiModelItem>&, int, const Callbacks&) {}
+void UiPanel::draw(const CaseConfig&, const std::vector<UiModelItem>&, int,
+                   const UiSliceInfo&, const Callbacks&) {}
+void UiPanel::syncSliceFrom(const SliceConfig&) {}
 void UiPanel::endFrame() {}
 bool UiPanel::wantCaptureKeyboard() const { return false; }
 bool UiPanel::wantCaptureMouse() const { return false; }

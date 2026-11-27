@@ -16,6 +16,7 @@ set(CORE_SOURCES
     gltf_io.cpp
     case_builder.cpp
     model_manager.cpp
+    slicer.cpp
 )
 
 add_executable(pcb_case

@@ -1,9 +1,9 @@
 # PCB Case Tool — 项目状态与交接
 
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
-> **新分支入口**：`HANDOVER.md`（`dev/next-stage` 分支，基线 `ee0c5a8`）。本文保留完整历史与细节。
-> **更新时间**：2026-11-27（新增可选 ImGui 参数面板、main.cpp 分层、PLY/OFF/glTF/GLB 支持；自检扩到 121 项）
-> **Git 状态**：`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检（工作区干净）；上一批为 `c0821b6` 交接文档、`ee0c5a8` 颜色渲染。
+> **新分支入口**：`HANDOVER.md`（`dev/3d-slicing` 分支，从 `dev/next-stage`/`f1ef23f` 切出）。本文保留完整历史与细节。
+> **更新时间**：2026-11-27（新增 3D 打印切片：层轮廓预览 + G-code / SVG / DXF 导出；自检扩到 142 项）
+> **Git 状态**：`dev/3d-slicing` 分支，基线 `f1ef23f`；切片功能实现并验证（121→142 项自检全绿、GUI 实拍通过）。历史批次：`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
@@ -56,9 +56,10 @@ cd pcb_case_tool
 ./run.sh config_sphere.ini        # 指定配置启动
 ./run.sh "D:/中文路径/模型.obj"   # 命令行直接打开 3D 模型
 ./run.sh a.stl b.obj              # 一次打开多个模型（并排显示）
-./build/selftest.exe              # 单独跑 121 项回归自检
+./build/selftest.exe              # 单独跑 142 项回归自检
 python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另存为）
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板 + 四种新格式
+python gui_capture.py gui_shots_slice slice slice_export slice_imgui  # 切片预览/导出/面板
 cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降级构建
 ```
 
@@ -159,6 +160,28 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 演示文件：`demo_model.ply/.off/.glb/.gltf`（同一钻石模型），实拍 `gui_shots_new/shot_formats.png` 显示 4 个并排。
 
+### 3.9 3D 打印切片（2026-11-27 新增，`dev/3d-slicing` 分支，编译 + 142 自检 + GUI 实拍通过）
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| 切片引擎（无图形依赖） | `slicer.h/cpp`（纳入 `CORE_SOURCES`）：沿模型 **Y 轴**按层高取三角-平面交线 → 端点哈希缝合闭环 → 共线化简 → 角平分线向内偏移出外壳圈 → 扫描线填充（even-odd 判定内外）→ 顶/底实心层 | 盒体 / 圆管（内孔不填充）/ 球体切片均通过；层高 4mm 盒体得 3 层 |
+| 三类输出 | `buildGCode` / `saveGCode`：毫米、M82、G28、`;LAYER:n`、外壳+填充+实心层挤出量 E（耗材截面积换算）、M84；`saveSliceSVG`（每层 `<g id="layer-N">` + `<path>`）；`saveSliceDXF`（AC1015 + LWPOLYLINE 图层） | G-code 指令齐全、E 单调 >0、文件回读一致；SVG/DXF 结构断言通过 |
+| 配置读取 | `loadSliceConfig` 读 12 个 `slice_*` 键，缺键保留默认值；`config.ini` 加注释掉的参数段 | ini 解析断言通过；默认全注释不影响旧行为 |
+| GUI 预览 | `main.cpp`：`L` 首次自动切片并把预览层设在**中间层**，橙色当前层 + 蓝色相邻层轮廓；`,` / `.` 翻层，`F6` 重切，`P` / `Shift+P` / `Ctrl+Shift+P` 导出；顶部 HUD 显示 `切片 n/N 层` | 实拍 `gui_shots_slice/shot_slice.png`：状态栏「切片 54/107 层」，模型腰部橙色/蓝色轮廓清晰；`shot_slice_off.png` 对照无轮廓 |
+| ImGui 面板集成 | `ui_panel.h/cpp` 顶部默认展开「3D 打印切片」区：层高/线宽/外壳圈数/填充密度/角度/实心层/XY 居中 + 「应用参数并重新切片」+ 预览层滑块 + 三个导出按钮 | 实拍 `gui_shots_slice/shot_slice_imgui.png` 中文可读、控件齐全；`P` 导出三格式均成功（G-code 946KB / SVG 119KB / DXF 151KB） |
+
+**坐标约定**：模型 Y → 打印机 Z，模型 X/Z → 打印机 X/Y；切片用**未简化的原始网格**（导入大模型的显示简化不影响打印精度）。
+
+**踩坑（本轮新增）**：
+
+| 现象 | 根因 | 修复 |
+|---|---|---|
+| 外壳偏移角退化、轮廓点乱飞 | 闭合轮廓把起点重复追加，且三角形对角线产生共线点 | 缝合时闭合不再追加起点；`simplifyCollinear` 去共线点 |
+| 轮廓被拆成 N 段（每段一条边） | `SlicePath` 默认 `closed=true`，缝合循环第一次迭代就退出 | 默认改为 `closed=false`，由缝合闭环时置 true |
+| G-code 挤出量解析测试偏移 | `sscanf(g.c_str()+pos+1, ...)` 从空格后一位开始读 | 改为 `pos+2` 跳过空格与 E |
+| 编译报 `near` 重定义 | Windows 头文件宏污染 | 局部变量 `near` 改名 `adjacent` |
+| GUI 实拍看不到轮廓线 | 截图拍在切片完成前；且检测阈值过严（实际颜色 RGB 237/201/95） | 延长拍图等待；像素统计对比开关截图确认轮廓确实渲染 |
+
 ---
 
 ## 4. 未完成 / 已知限制
@@ -187,6 +210,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - 简化阈值默认 40000，现为 `ModelManager` 构造参数（`main.cpp` 传入），不再硬编码在 `main.cpp`；简化结果**仅用于显示**。
 - HUD 依赖 Windows GDI（`gdi32`）与 comdlg32（`file_dialog.cpp` 有非 Windows 的空实现，但GL 主程序本就只跑 Windows）
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅
+- **切片是实用子集而非完整切片器**：轮廓缝合依赖截面线段端点精确重合，自相交/非流形网格会得到错误轮廓；偏移用角平分线法，尖角会限幅。无回抽 / 多材料 / 支撑 / 桥接；填充为单向光栅，层间不交替角度。G-code 是可打印的几何骨架，生产前建议在专业切片软件里核对参数。SVG/DXF 是尽力实现，失败只报错不影响 G-code。
 
 ### 4.3 工程债
 
@@ -194,7 +218,10 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - ✅ **GUI 实拍脚本已沉淀**：`gui_capture.py` 可一键重生成截图，不再靠手工截屏。
 - ✅ `main.cpp` 已分层：加载/导出分派 → `mesh_io.cpp`，新格式 → `ply_off_io.cpp` / `gltf_io.cpp`，模型管理 → `model_manager.cpp`；`main.cpp` 只留渲染与交互（含 ImGui 事件转发）。
 - ✅ ImGui 为可选依赖：`third_party/imgui/` vendored，中文字体依赖 `C:/Windows/Fonts/simhei.ttf`（缺失时退回内置字形）。
+- ✅ 切片引擎零图形依赖，纳入 `CORE_SOURCES`；自检 21 项专项覆盖求交/闭环/层高/内孔/G-code/SVG/DXF。
+- 临时测试产物 `selftest_slice.*` / `slice_output.*` / `tmp_*` 已加入 `.gitignore`。
 - 仍无 CI、无单元测试框架（自检是单文件断言式，够用但不是框架）。
+- 尚未用 `-DPCB_ENABLE_IMGUI=OFF` 重新跑 142 项自检（此前 121 项降级构建通过）。
 - 旧预览图（`preview_sphere.png` 等）是改动前的快照，不含新状态栏；新预览图由实拍脚本生成。
 - 文档与代码同步靠人工。
 
@@ -251,7 +278,9 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `4108443` | 补齐 HUD / 轮廓开孔 / 分件与 OBJ 导出 / 多文件拖放 / 另存为 / selftest 与实拍脚本 |
 | `ee0c5a8` | 颜色渲染（OBJ 顶点色 / MTL Kd / ini 配色 / C 切换 / 97 项自检 / 实拍） |
 | `c0821b6` | 为 `dev/next-stage` 添加 HANDOVER 交接文档 |
-| 下一提交 | 可选 ImGui 面板 + main.cpp 分层 + PLY/OFF/glTF/GLB 六格式支持 + 121 项自检 |
+| `ab440cf` | 可选 ImGui 面板 + main.cpp 分层 + PLY/OFF/glTF/GLB 六格式支持 + 121 项自检 |
+| `946feb5` / `f1ef23f` | 同步交接文档哈希 / 添加 `dev/next-stage` 变更说明（ImGui 源码清单与踩坑） |
+| 本轮 `dev/3d-slicing` | 3D 打印切片：层轮廓预览 + G-code/SVG/DXF 导出 + ImGui 切片参数区 + 142 项自检 + 实拍 |
 
 ---
 
@@ -262,7 +291,9 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - **GUI 实拍**：`python gui_capture.py gui_shots`（ctypes 枚举窗口 → GDI `BitBlt`/`GetDIBits` → 纯 Python zlib 写 PNG，无 PIL），脚本会模拟按键、`WM_DROPFILES` 多文件拖放、另存为对话框。启动 exe 时要用**项目根目录的绝对路径**（DLL 都在那里）并设 `GALLIUM_DRIVER=llvmpipe`。
 - **拖放模拟**：`PostMessageW(WM_DROPFILES=0x0233)` + `GlobalAlloc/GlobalLock`；ctypes 必须显式设 `restype/argtypes` 为 `c_void_p`，否则 64 位句柄被截断。
 - **射线验证开孔**：Möller–Trumbore 求交，检查孔中心处厚度区间内无面、非开孔区有面（比肉眼看截图可靠）。
-- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（97 项）；也可单独跑 `./build/selftest.exe`。
+- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 142 项）；也可单独跑 `./build/selftest.exe`。
+- **切片正确性验证**：无头切片盒体 / 圆管 / 球体，断言层数、轮廓闭合、even-odd 内孔不填充；G-code 断言指令齐全 + E 单调递增；`buildGCode` 不写文件便于直接比对字符串。
+- **截图轮廓看不见时**：别急着改代码，先用 Python 解 PNG（zlib + 扫线）统计暖色像素或对比开关前后截图的差异字节数——本轮实际颜色是 RGB 237/201/95，肉眼淡但确实渲染了；同时确认截图时机在切片完成之后。
 - **颜色链路验证**：无头自检检查 `#RRGGBB`/0..255 解析、MTL `Kd`、顶点色、合并补白、简化保色、OBJ 回读；
   GUI 用 `python gui_capture.py gui_shots_color color_case color_mtl color_vc` 拍彩色图与按 C 后的对照图，肉眼看是否真的变色。
 
@@ -270,9 +301,10 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 ## 8. 下一个会话的建议起点
 
-1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持均已落地；121 项自检与 GUI 实拍同步完成。
-2. 若继续完善，按性价比排序：凹轮廓（even-odd 多区间，不引入 CSG）、`O` 多选与另存为补实拍、旧预览图重拍、glTF 扩展（多 buffer / 贴图）。
+1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片均已落地；142 项自检与 GUI 实拍同步完成。
+2. 若继续完善，按性价比排序：切片填充优化（层间交替角度 / 回抽 / 搭接，提升实际可打印性）、凹轮廓（even-odd 多区间，不引入 CSG）、glTF 扩展（多 buffer / 贴图）、`O` 多选与另存为补实拍。
 3. ImGui 面板目前只改内存参数、不写回 ini；如需固化参数，可做「导出当前参数为新 ini」按钮。
+4. 待办：用 `-DPCB_ENABLE_IMGUI=OFF` 重新验证 142 项自检（切片引擎不依赖 ImGui，预期通过但未实测）。
 
 **不要做的事**：不要把项目拉回「动画软件 / 编辑器」方向；不要为了「纯 C」推翻现有 C++11 代码；不要移除 `config.ini` + 快捷键替代方案；不要为圆形开孔贸然引入 CSG 库（轮廓条带化已经够用，破坏零外部几何依赖不划算）。
 
@@ -293,7 +325,8 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `mesh.h/cpp` | 网格结构（含可选 `col`）、几何图元、STL/OBJ 读写（顶点色 + MTL Kd）、简化 |
 | `case_builder.h/cpp` | 配置解析（含 5 个颜色字段）、轮廓开孔、外壳与 5 种形状生成、分件生成 |
 | `math3d.h` | `Vec3` / `Mat4`（复用自 `blackhole_simulation`） |
-| `selftest.cpp` | 121 项无头回归自检（纳入 CMake 与构建脚本） |
+| `slicer.h/cpp` | 3D 切片引擎（三角-平面求交 / 轮廓缝合 / 外壳偏移 / 填充 / G-code·SVG·DXF / ini 解析） |
+| `selftest.cpp` | 142 项无头回归自检（含 21 项切片专项，纳入 CMake 与构建脚本） |
 | `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图） |
 | `demo_model.ply/.off/.glb/.gltf` | 同一模型的四种新格式演示文件 |
 | `config.ini` / `config_*.ini` | 默认配置 + 示例（含 `config_round_cutout/slot.ini`、`config_colors.ini`） |
@@ -305,4 +338,4 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `preview_color.png` | 颜色渲染预览（MTL 彩色钻石） |
 | `build_mingw.sh` / `run.sh` | 构建 / 运行脚本 |
 | `PROJECT_STATUS.md` | 本文件（完整状态与踩坑） |
-| `HANDOVER.md` | 新分支 `dev/next-stage` 的接手入口摘要 |
+| `HANDOVER.md` | 新分支 `dev/3d-slicing` 的接手入口摘要 |

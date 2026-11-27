@@ -9,12 +9,14 @@
 #include "mesh_formats.h"
 #include "model_manager.h"
 #include "case_builder.h"
+#include "slicer.h"
 
 #include <cstdio>
 #include <cmath>
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <iterator>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -389,6 +391,109 @@ int main() {
 
     removeFile(tmpSTL);
     removeFile(tmpOBJ);
+    std::printf("\n[7] 3D 打印切片（层截面 / 填充 / G-code / SVG / DXF）\n");
+    {
+        Mesh box; box.addBox(Vec3(-20,0,-15), Vec3(20,30,15));
+        SliceConfig cfg; cfg.layerHeight=2.0f; cfg.infillDensity=0.2f;
+        SliceResult s; std::string err;
+        bool sliced=sliceMesh(box,cfg,s,&err);
+        ok(sliced && s.layerCount()==15, "box 按 2mm 层高切出 15 层");
+        if (sliced) {
+            const SliceLayer& L=s.layers[0];
+            ok(L.outlines.size()==1 && L.outlines[0].closed && L.outlines[0].pts.size()==4,
+               "每层得到 1 个闭合矩形轮廓（对角线共线点已化简）");
+            ok(L.shells.size()==2, "按 shellCount 生成 2 圈外壳");
+            bool inset=true;
+            for (size_t i=0;i<L.shells[0].pts.size();++i) {
+                const Vec3& p=L.shells[0].pts[i];
+                if (std::fabs(p.x)>19.81f || std::fabs(p.z)>14.81f) inset=false;
+            }
+            ok(inset, "外壳圈向内偏移 0.2mm（不是贴着原始边界）");
+            ok(L.solid && L.infill.size()>50, "首层为实心层且填充密集");
+            ok(!s.layers[5].solid && s.layers[5].infill.size()<L.infill.size(),
+               "中间层非实心且填充更稀疏");
+        }
+        SliceConfig bad; bad.layerHeight=0.0f; SliceResult bs;
+        ok(!sliceMesh(box,bad,bs,&err) && err.find("层高")!=std::string::npos,
+           "非法层高被明确拒绝");
+    }
+    {
+        Mesh tube; tube.addTube(0,0,10,5,0,12,32);   // 中心有孔的圆环柱
+        SliceConfig cfg; cfg.layerHeight=4.0f;
+        SliceResult s; std::string err;
+        bool sliced=sliceMesh(tube,cfg,s,&err);
+        ok(sliced && s.layerCount()==3, "圆管切出 3 层");
+        if (sliced) {
+            ok(s.layers[0].outlines.size()==2, "圆管每层有内/外 2 个轮廓环");
+            int inHole=0;
+            const SliceLayer& L=s.layers[0];
+            for (size_t k=0;k<L.infill.size();++k) {
+                const Vec3& a=L.infill[k].pts[0], &b=L.infill[k].pts[1];
+                const float mx=(a.x+b.x)*0.5f, mz=(a.z+b.z)*0.5f;
+                if (std::sqrt(mx*mx+mz*mz)<4.5f) ++inHole;
+            }
+            ok(inHole==0, "even-odd 填充不会进入中心孔");
+        }
+    }
+    {
+        const char* tmpIni="selftest_slice.ini";
+        std::ofstream f=saveMeshFile(tmpIni,std::ios::out);
+        f << "slice_layer_height = 0.3\nslice_infill = 0.35\nslice_shells = 3\n"
+          << "slice_center_xy = 0\n";
+        f.close();
+        SliceConfig cfg; std::string err;
+        bool loaded=loadSliceConfig(tmpIni,cfg,&err);
+        ok(loaded && std::fabs(cfg.layerHeight-0.3f)<1e-6f
+           && std::fabs(cfg.infillDensity-0.35f)<1e-6f
+           && cfg.shellCount==3 && !cfg.centerXY, "slice_* ini 参数解析正确");
+        removeFile(tmpIni);
+    }
+    {
+        Mesh box; box.addBox(Vec3(-10,0,-8), Vec3(10,16,8));
+        SliceConfig cfg; cfg.layerHeight=4.0f;
+        SliceResult s; std::string err;
+        bool sliced=sliceMesh(box,cfg,s,&err);
+        ok(sliced, "G-code 导出用切片生成成功");
+        if (sliced) {
+            const std::string g=buildGCode(s);
+            ok(g.find("G21")!=std::string::npos && g.find("M82")!=std::string::npos
+               && g.find("G28")!=std::string::npos && g.find(";LAYER:0")!=std::string::npos
+               && g.find("G1 X")!=std::string::npos && g.find("M84")!=std::string::npos,
+               "G-code 含毫米/绝对挤出/回零/层标记/挤出移动/结束指令");
+            ok(g.find("model Y -> printer Z")!=std::string::npos, "G-code 注明坐标轴映射");
+            float lastE=-1.0f; bool mono=true;
+            size_t pos=0;
+            while ((pos=g.find(" E",pos))!=std::string::npos) {
+                float cur=-1.0f;
+                if (std::sscanf(g.c_str()+pos+2,"%f",&cur)==1) {   // 跳过空格与 E
+                    if (cur<lastE-1e-5f) mono=false;
+                    lastE=cur;
+                }
+                ++pos;
+            }
+            ok(mono && lastE>0.0f, "挤出量 E 单调递增且大于 0");
+            const char* gout="selftest_slice.gcode";
+            const char* svgout="selftest_slice.svg";
+            const char* dxfout="selftest_slice.dxf";
+            std::string wrote;
+            ok(saveGCode(gout,s,&err), "保存 G-code 文件成功");
+            std::ifstream gi=openMeshFile(gout,std::ios::in);
+            wrote.assign(std::istreambuf_iterator<char>(gi),std::istreambuf_iterator<char>());
+            ok(wrote==g, "G-code 文件回读与生成内容一致");
+            ok(saveSliceSVG(svgout,s,&err), "保存 SVG 叠层轮廓成功");
+            std::ifstream si=openMeshFile(svgout,std::ios::in);
+            wrote.assign(std::istreambuf_iterator<char>(si),std::istreambuf_iterator<char>());
+            ok(wrote.find("<g id=\"layer-0\"")!=std::string::npos
+               && wrote.find("<path d=\"M ")!=std::string::npos, "SVG 含分层 <g> 与 path");
+            ok(saveSliceDXF(dxfout,s,&err), "保存 DXF 叠层轮廓成功");
+            std::ifstream di=openMeshFile(dxfout,std::ios::in);
+            wrote.assign(std::istreambuf_iterator<char>(di),std::istreambuf_iterator<char>());
+            ok(wrote.find("AC1015")!=std::string::npos
+               && wrote.find("LWPOLYLINE")!=std::string::npos, "DXF 含 AC1015 与 LWPOLYLINE");
+            removeFile(gout); removeFile(svgout); removeFile(dxfout);
+        }
+    }
+
     std::printf("\n===== 结果: %d 通过 / %d 失败 =====\n", gPass, gFail);
     return gFail==0 ? 0 : 1;
 }

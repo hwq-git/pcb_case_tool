@@ -11,7 +11,9 @@
 //   S / E    快速导出 STL / OBJ（查看模式导出未简化的导入模型）
 //   Shift+S / Shift+E  分件导出底盒 + 顶盖
 //   Ctrl+S   另存为：自选文件名与 STL/OBJ/PLY/OFF/glTF/GLB 格式
-//   I        ImGui 参数面板（可选编译；ini 配置 + 快捷键始终保留）
+//   L        3D 切片层轮廓预览；F6 重新切片；, / . 上/下一层
+//   P        导出切片 G-code；Shift+P SVG 叠层；Ctrl+Shift+P DXF 叠层
+//   I        ImGui 参数面板（可选编译；含切片参数；ini + 快捷键始终保留）
 //   C 颜色开关 / W 线框 / B PCB板 / K 占位盒 / G 网格 / R 重置相机 / H 窗口内帮助
 // ============================================================================
 #include <GL/glew.h>
@@ -25,6 +27,7 @@
 #include "hud.h"
 #include "file_dialog.h"
 #include "ui_panel.h"
+#include "slicer.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -151,6 +154,11 @@ static void uploadMesh(DrawObj& d, const Mesh& m, Vec3 color) {
 static CaseConfig gCfg;
 static Mesh gCaseMesh, gBoardMesh, gKeepoutMesh, gUserMesh;
 static DrawObj gCaseObj, gBoardObj, gKeepoutObj, gUserObj, gGridObj;
+static DrawObj gSliceObj, gSliceNearObj;       // 当前层 / 相邻层轮廓
+static SliceConfig gSliceCfg;                  // 切片参数（ini + ImGui 面板）
+static SliceResult gSlices;                    // 切片结果
+static bool gShowSlices=false;
+static int  gSliceLayer=0;
 static bool gShowBoard=true, gShowKeepout=false, gWireframe=false, gShowGrid=true;
 static bool gUseVertexColor=true;          // C 键切换：优先用 OBJ 顶点色 / MTL 材质色
 static bool gUserLoaded=false;
@@ -199,8 +207,10 @@ static void updateInfo() {
         s += "建模模式  |  配置 "+baseName(gConfigPath)+"  |  shape="+gCfg.shape
            + "  |  "+std::to_string(gCaseMesh.triCount())+" 三角形";
     }
+    if (gShowSlices && !gSlices.layers.empty())
+        s += "  |  切片 " + std::to_string(gSliceLayer + 1) + "/" + std::to_string(gSlices.layerCount()) + " 层";
     gHud.setInfo(s);
-    gHud.setHint("F5 重建    S/E 导出    C 颜色    I ImGui 面板    Ctrl+S 另存为    H 帮助");
+    gHud.setHint("F5 重建  S/E 导出  L 切片  ,/. 翻层  P G-code  I ImGui  Ctrl+S 另存为  H 帮助");
 }
 
 static void resetCamera() {
@@ -358,6 +368,95 @@ static void exportParts(const std::string& ext) {
     }
 }
 
+// ---------------- 3D 打印切片 ----------------
+// 当前层用橙色、相邻层用淡蓝色轮廓；略微抬高 0.05mm 避免与原网格 z-fighting。
+static void refreshSlicePreview() {
+    const auto collect=[](Mesh& dst, const SliceLayer& L) {
+        const float y = L.y + 0.05f;
+        for (size_t k = 0; k < L.outlines.size(); ++k) {
+            const std::vector<Vec3>& p = L.outlines[k].pts;
+            const size_t segs = L.outlines[k].closed ? p.size()
+                              : (p.size() > 1 ? p.size() - 1 : 0);
+            for (size_t j = 0; j < segs; ++j) {
+                const Vec3& a = p[j];
+                const Vec3& b = p[(j + 1) % p.size()];
+                const uint32_t base = (uint32_t)dst.pos.size();
+                dst.pos.push_back(Vec3(a.x, y, a.z)); dst.nor.push_back(Vec3(0, 1, 0));
+                dst.pos.push_back(Vec3(b.x, y, b.z)); dst.nor.push_back(Vec3(0, 1, 0));
+                dst.idx.push_back(base); dst.idx.push_back(base + 1);
+            }
+        }
+    };
+    Mesh cur, adjacent;   // 不要用 near 作变量名：Windows 头文件把它定义成宏
+    const int n = (int)gSlices.layerCount();
+    for (int d = -1; d <= 1; ++d) {
+        const int i = gSliceLayer + d;
+        if (i < 0 || i >= n) continue;
+        collect(d == 0 ? cur : adjacent, gSlices.layers[i]);
+    }
+    uploadMesh(gSliceObj, cur, Vec3(1.0f, 0.32f, 0.03f));
+    gSliceObj.count = cur.pos.size();
+    uploadMesh(gSliceNearObj, adjacent, Vec3(0.15f, 0.45f, 0.95f));
+    gSliceNearObj.count = adjacent.pos.size();
+}
+
+static void rebuildSlices(bool quiet=false) {
+    // 用未简化的原始网格切片，保证打印精度与导出一致
+    const Mesh src = gUserLoaded ? gModels.exportMesh() : gCaseMesh;
+    const bool firstSlice = gSlices.layers.empty();
+    std::string err;
+    if (!sliceMesh(src, gSliceCfg, gSlices, &err)) {
+        setStatus("切片失败: " + err, MsgKind::Err); return;
+    }
+    const int n = (int)gSlices.layerCount();
+    // 首次切片默认落在中间层：轮廓在模型腰部，比贴床的第一层更容易看清
+    if (firstSlice) gSliceLayer = n / 2;
+    if (gSliceLayer >= n) gSliceLayer = n - 1;
+    if (gSliceLayer < 0) gSliceLayer = 0;
+    refreshSlicePreview();
+    gUi.syncSliceFrom(gSliceCfg);
+    if (!quiet)
+        setStatus("切片完成: " + std::to_string(n) + " 层，层高 "
+                  + std::to_string(gSliceCfg.layerHeight) + " mm；按 L 预览 / P 导出 G-code", MsgKind::Ok);
+    updateInfo();
+}
+
+static void toggleSlices() {
+    if (!gShowSlices) {
+        if (gSlices.layers.empty()) rebuildSlices(true);
+        if (gSlices.layers.empty()) return;
+    }
+    gShowSlices = !gShowSlices;
+    setStatus(std::string("切片层轮廓预览: ") + (gShowSlices ? "开（橙色当前层 / 蓝色相邻层）" : "关"), MsgKind::Info);
+    updateInfo();
+}
+
+static void stepSliceLayer(int delta) {
+    if (gSlices.layers.empty()) { setStatus("还没有切片，按 L 生成", MsgKind::Warn); return; }
+    const int n = (int)gSlices.layerCount();
+    int v = gSliceLayer + delta;
+    if (v < 0) v = 0;
+    if (v >= n) v = n - 1;
+    if (v != gSliceLayer) { gSliceLayer = v; refreshSlicePreview(); }
+    setStatus("切片层 " + std::to_string(gSliceLayer + 1) + "/" + std::to_string(n)
+              + "  高度 " + std::to_string(gSlices.layers[gSliceLayer].y) + " mm", MsgKind::Info);
+    updateInfo();
+}
+
+static void exportSlice(int kind) {
+    if (gSlices.layers.empty()) rebuildSlices(true);
+    if (gSlices.layers.empty()) return;
+    const char* names[3] = { "slice_output.gcode", "slice_output.svg", "slice_output.dxf" };
+    std::string err;
+    bool ok = false;
+    if      (kind == 0) ok = saveGCode(names[0], gSlices, &err);
+    else if (kind == 1) ok = saveSliceSVG(names[1], gSlices, &err);
+    else                ok = saveSliceDXF(names[2], gSlices, &err);
+    setStatus(ok ? std::string("已导出 ") + names[kind] + "（"
+                   + std::to_string(gSlices.layerCount()) + " 层）"
+                 : std::string("切片导出失败: ") + err, ok ? MsgKind::Ok : MsgKind::Err);
+}
+
 static void saveAs() {
     Mesh m=gUserLoaded ? gModels.exportMesh() : gCaseMesh;
     if (m.triCount()==0) { setStatus("没有可导出的几何",MsgKind::Err); return; }
@@ -391,7 +490,10 @@ static void help() {
         " S / E    快速导出 STL / OBJ\n"
         " Shift+S / Shift+E  分件导出底盒+顶盖\n"
         " Ctrl+S   另存为（可选 6 种格式）\n"
-        " I        ImGui 参数面板（若已编译启用）\n"
+        " L        切片层轮廓预览（橙色当前层 / 蓝色相邻层）；F6 重新切片\n"
+        " , / .    切片上一层 / 下一层\n"
+        " P        导出切片 G-code；Shift+P 导出 SVG 叠层；Ctrl+Shift+P 导出 DXF\n"
+        " I        ImGui 参数面板（含切片参数；若已编译启用）\n"
         " C 颜色开关 / W 线框 / B PCB板 / K 占位盒 / G 网格 / R 重置相机 / H 帮助\n"
         "========================\n\n");
 }
@@ -421,6 +523,15 @@ static void keyCB(GLFWwindow* w,int key,int scancode,int action,int mods) {
             else       quickExport("obj");
             break;
         case GLFW_KEY_O: openDialog(); break;
+        case GLFW_KEY_L: toggleSlices(); break;
+        case GLFW_KEY_F6: rebuildSlices(); break;
+        case GLFW_KEY_COMMA:  stepSliceLayer(-1); break;
+        case GLFW_KEY_PERIOD: stepSliceLayer(+1); break;
+        case GLFW_KEY_P:
+            if (ctrl && shift) exportSlice(2);
+            else if (shift)    exportSlice(1);
+            else               exportSlice(0);
+            break;
         case GLFW_KEY_LEFT_BRACKET:  switchModel(-1); break;
         case GLFW_KEY_RIGHT_BRACKET: switchModel(+1); break;
         case GLFW_KEY_A: showAllModels(); break;
@@ -502,6 +613,9 @@ int main(int argc, char** argv) {
             gPendingModels.push_back(a);
     }
     rebuildCase();
+    std::string sliceErr;
+    loadSliceConfig(gConfigPath, gSliceCfg, &sliceErr);   // 缺 slice_* 键时沿用默认值
+    gUi.syncSliceFrom(gSliceCfg);
     buildGrid(gGridObj);
     if (!gPendingModels.empty()) openModelFiles(gPendingModels);
     else { resetCamera(); updateInfo(); }
@@ -529,6 +643,13 @@ int main(int argc, char** argv) {
         Mesh em=gUserLoaded?gModels.exportMesh():gCaseMesh;
         exportTo("panel_export."+ext,em,gUserLoaded?"，未简化的原始网格":"");
     };
+    uiCb.applySlice=[](const SliceConfig& c){ gSliceCfg=c; rebuildSlices(); };
+    uiCb.setSliceLayer=[](int layer){
+        if (gSlices.layers.empty()) return;
+        gSliceLayer=std::max(0,std::min(layer,(int)gSlices.layerCount()-1));
+        refreshSlicePreview(); updateInfo();
+    };
+    uiCb.exportSlice=[](int kind){ exportSlice(kind); };
 
     Mat4 identity;
     while (!glfwWindowShouldClose(window)) {
@@ -570,6 +691,19 @@ int main(int argc, char** argv) {
             if (gShowKeepout) drawObj(gKeepoutObj);
         }
         glPolygonMode(GL_FRONT_AND_BACK,GL_FILL);
+        if (gShowSlices && !gSlices.layers.empty()) {
+            glDisable(GL_DEPTH_TEST);   // 切片轮廓始终可见，便于逐层检查外壳是否包住 PCB
+            auto drawSliceLines=[&](DrawObj& d) {
+                if (d.count == 0) return;
+                glUniform1i(uUseVertexColor, 0);
+                glUniform3f(uColor, d.color.x, d.color.y, d.color.z);
+                glBindVertexArray(d.vao);
+                glDrawArrays(GL_LINES, 0, (GLsizei)d.count);
+            };
+            drawSliceLines(gSliceNearObj);
+            drawSliceLines(gSliceObj);
+            glEnable(GL_DEPTH_TEST);
+        }
         glBindVertexArray(0);
 
         gHud.render(w,h);              // 窗口内状态栏 / 消息 / 帮助
@@ -581,7 +715,11 @@ int main(int argc, char** argv) {
                 item.name=ns[i]; item.tris=gModels.triCount((int)i);
                 items.push_back(item);
             }
-            gUi.draw(gCfg,items,gModels.activeIndex(),uiCb);
+            UiSliceInfo si;
+            si.available=!gSlices.layers.empty();
+            si.layer=gSliceLayer;
+            si.count=(int)gSlices.layerCount();
+            gUi.draw(gCfg,items,gModels.activeIndex(),si,uiCb);
         }
         gUi.endFrame();
         glfwSwapBuffers(window);

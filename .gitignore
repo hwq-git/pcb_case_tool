@@ -12,6 +12,9 @@ model_export.stl
 model_export.obj
 selftest_tmp.*
 selftest_*.obj
+selftest_slice.*
+slice_output.*
+tmp_*
 gui_shots*/
 gui_extra.obj
 my_custom_name.obj
