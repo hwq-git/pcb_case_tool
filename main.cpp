@@ -218,7 +218,8 @@ static void resetCamera() {
     Vec3 lo,hi; meshBounds(ref,lo,hi);
     gTarget=Vec3((lo.x+hi.x)*0.5f,(lo.y+hi.y)*0.5f,(lo.z+hi.z)*0.5f);
     float span=std::max(hi.x-lo.x,std::max(hi.y-lo.y,hi.z-lo.z));
-    gDist=std::max(20.0f, span*2.0f);
+    // 最小距离不能太大：几毫米~几厘米的模型会被推到 20 单位外变成一个小点
+    gDist=std::max(2.0f, span*1.8f);
     gYaw=0.7f; gPitch=0.32f;
 }
 static Vec3 cameraPos() {

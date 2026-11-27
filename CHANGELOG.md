@@ -1,11 +1,28 @@
 # 变更说明（2026-11-27）
 
-> 两轮变更按时间倒序记录：本轮 `dev/3d-slicing`（3D 打印切片）→ 上一轮 `dev/next-stage`（可选 ImGui + 六格式）。
+> 三轮变更按时间倒序记录：本轮 glTF/GLB 蒙皮修复 → `dev/3d-slicing`（3D 打印切片）→ `dev/next-stage`（可选 ImGui + 六格式）。
 > **配套文档**：[`README.md`](README.md) 用法、[`TUTORIAL.md`](TUTORIAL.md) 教程、[`PROJECT_STATUS.md`](PROJECT_STATUS.md) 完整状态与全量踩坑表、[`HANDOVER.md`](HANDOVER.md) 接手入口
 
 ---
 
-## A. 本轮：dev/3d-slicing（3D 打印切片）
+## 0. 本轮：glTF / GLB 蒙皮网格修复
+
+**现象**：带骨骼的 glTF/GLB 角色能加载（11511 三角形、HUD 面数正确），画面却只有网格地面 —— 模型缩成原点附近约 0.036 单位的极小团块。
+
+**根因**：两个文件的顶点处于**绑定空间**（坐标 0.01 量级），真实形体要靠 `JOINTS_0` / `WEIGHTS_0` 与关节矩阵还原到约 3.5 单位；旧加载器只读 `POSITION/NORMAL`，把骨骼完全忽略。相机最小距离又是 20 单位，于是模型小到亚像素级。
+
+| 变更 | 文件 |
+|---|---|
+| 读取 `JOINTS_0`（byte 类型）/ `WEIGHTS_0`（归一化）/ `inverseBindMatrices`（MAT4，含 byteStride），按 `关节世界矩阵 × IBM` 在 CPU 上还原静止姿态；每个顶点最多 4 骨权重 | `gltf_io.cpp` |
+| 蒙皮网格**不再重复施加节点自身变换**（关节矩阵已含该世界变换，重复会多放大 1.52 倍）；法线改用左上 3×3，避免被节点平移污染 | `gltf_io.cpp` |
+| 相机最小距离 20 → 2，并按 `span*1.8` 取景，避免小模型被推远 | `main.cpp` |
+| 新增 3 项蒙皮专项断言（合成带骨骼 glTF，关节平移 10 + 网格节点平移 100，验证只应用关节矩阵） | `selftest.cpp` |
+
+**验证**：`./build_mingw.sh` 编译 + **145 / 145** 自检通过；GUI 实拍 `gui_shots_skin/shot_gltf.png`、`shot_glb.png` 中角色清晰可见（伞、人物轮廓完整）。限制：只还原静止姿态，不播放 glTF 动画；仍不支持贴图（角色为材质基色）。
+
+---
+
+## A. 上一轮：dev/3d-slicing（3D 打印切片）
 
 > **分支**：`dev/3d-slicing`　**基线**：`dev/next-stage` / `f1ef23f`
 
@@ -48,7 +65,7 @@
 
 ---
 
-## B. 上一轮：dev/next-stage（可选 ImGui + 六格式）
+## B. 更早一轮：dev/next-stage（可选 ImGui + 六格式）
 
 > **分支**：`dev/next-stage`　**功能提交**：`ab440cf`　**文档修正**：`946feb5`　**基线**：`c0821b6`
 

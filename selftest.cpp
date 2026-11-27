@@ -345,6 +345,62 @@ int main() {
                  || std::fabs(g.col[i].y-colored.col[i].y)>1e-5f) { sameGlb=false; break; }
             ok(sameGlb, "GLB COLOR_0 导出/回读一致");
         }
+        // CPU 蒙皮：关节平移 10，网格节点自身平移 100；正确结果必须只应用关节矩阵
+        {
+            const char* skinGltf="selftest_skin.gltf";
+            const char* skinBin="selftest_skin.bin";
+            {
+                std::ofstream b=saveMeshFile(skinBin,std::ios::binary);
+                const float pos[9]={0,0,0, 1,0,0, 0,1,0};
+                const float nor[9]={0,0,1, 0,0,1, 0,0,1};
+                const unsigned char joints[12]={0,0,0,0, 0,0,0,0, 0,0,0,0};
+                const float weights[12]={1,0,0,0, 1,0,0,0, 1,0,0,0};
+                const unsigned short idx[3]={0,1,2};
+                const float ibm[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+                b.write((const char*)pos,sizeof(pos));
+                b.write((const char*)nor,sizeof(nor));
+                b.write((const char*)joints,sizeof(joints));
+                b.write((const char*)weights,sizeof(weights));
+                b.write((const char*)idx,sizeof(idx));
+                const unsigned char pad[6]={0,0,0,0,0,0};  // IBM 需要 4 字节对齐
+                b.write((const char*)pad,sizeof(pad));
+                b.write((const char*)ibm,sizeof(ibm));
+                b.close();
+                std::ofstream j=saveMeshFile(skinGltf,std::ios::out);
+                j << "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0,1]}],"
+                     "\"nodes\":[{\"name\":\"joint\",\"translation\":[10,0,0]},"
+                     "{\"name\":\"mesh\",\"mesh\":0,\"skin\":0,\"translation\":[100,0,0]}],"
+                     "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"NORMAL\":1,"
+                     "\"JOINTS_0\":2,\"WEIGHTS_0\":3},\"indices\":4}]}],"
+                     "\"skins\":[{\"joints\":[0],\"inverseBindMatrices\":5}],"
+                     "\"buffers\":[{\"uri\":\"selftest_skin.bin\",\"byteLength\":208}],"
+                     "\"bufferViews\":["
+                     "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+                     "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":36},"
+                     "{\"buffer\":0,\"byteOffset\":72,\"byteLength\":12},"
+                     "{\"buffer\":0,\"byteOffset\":84,\"byteLength\":48},"
+                     "{\"buffer\":0,\"byteOffset\":132,\"byteLength\":6},"
+                     "{\"buffer\":0,\"byteOffset\":144,\"byteLength\":64}],"
+                     "\"accessors\":["
+                     "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]},"
+                     "{\"bufferView\":1,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+                     "{\"bufferView\":2,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"},"
+                     "{\"bufferView\":3,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
+                     "{\"bufferView\":4,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"},"
+                     "{\"bufferView\":5,\"componentType\":5126,\"count\":1,\"type\":\"MAT4\"}]}";
+                j.close();
+            }
+            std::string skinErr;
+            Mesh skinned;
+            bool skinOk=loadGLTF(skinGltf,skinned,&skinErr);
+            Vec3 lo,hi; meshBounds(skinned,lo,hi);
+            ok(skinOk && skinned.triCount()==1, "glTF 蒙皮网格加载成功");
+            ok(skinOk && std::fabs(lo.x-10.0f)<1e-4f && std::fabs(hi.x-11.0f)<1e-4f,
+               "JOINTS_0/WEIGHTS_0 + inverseBindMatrices 生效（顶点随关节平移）");
+            ok(skinOk && std::fabs(lo.x-110.0f)>1e-4f && std::fabs(hi.y-1.0f)<1e-4f,
+               "蒙皮网格节点自身平移不重复施加");
+            removeFile(skinGltf); removeFile(skinBin);
+        }
         std::string badErr;
         Mesh bad;
         ok(!loadMeshAuto("selftest_unknown.7z",bad,&badErr)

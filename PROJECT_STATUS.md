@@ -2,8 +2,8 @@
 
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
 > **新分支入口**：`HANDOVER.md`（`dev/3d-slicing` 分支，从 `dev/next-stage`/`f1ef23f` 切出）。本文保留完整历史与细节。
-> **更新时间**：2026-11-27（新增 3D 打印切片：层轮廓预览 + G-code / SVG / DXF 导出；自检扩到 142 项）
-> **Git 状态**：`dev/3d-slicing` 分支，基线 `f1ef23f`；切片功能实现并验证（121→142 项自检全绿、GUI 实拍通过）。历史批次：`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
+> **更新时间**：2026-11-27（glTF/GLB 蒙皮角色修复 + 3D 打印切片；自检扩到 145 项）
+> **Git 状态**：`dev/3d-slicing` 分支，基线 `f1ef23f`；切片功能已验证（121→142 项），随后修复 glTF/GLB 蒙皮网格加载（142→145 项，GUI 实拍角色可见）。历史批次：`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
@@ -56,7 +56,7 @@ cd pcb_case_tool
 ./run.sh config_sphere.ini        # 指定配置启动
 ./run.sh "D:/中文路径/模型.obj"   # 命令行直接打开 3D 模型
 ./run.sh a.stl b.obj              # 一次打开多个模型（并排显示）
-./build/selftest.exe              # 单独跑 142 项回归自检
+./build/selftest.exe              # 单独跑 145 项回归自检
 python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另存为）
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板 + 四种新格式
 python gui_capture.py gui_shots_slice slice slice_export slice_imgui  # 切片预览/导出/面板
@@ -155,7 +155,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | 替代方案保留 | 面板不写回 ini；`config.ini` + F5 / 快捷键照旧；关闭 ImGui 时 `UiPanel` 全部接口为 no-op | 代码中 `keyCB` 在面板未捕获文本时优先处理 I，其它快捷键仍由原逻辑处理 |
 | main.cpp 分层 | `mesh_io.cpp` 统一 6 格式分派；`ply_off_io.cpp` / `gltf_io.cpp` 新格式；`model_manager.cpp` 加载/简化/并排/切换/导出网格收集 | `selftest` 第 6 节直接测 `ModelManager`，无需 OpenGL |
 | PLY / OFF | PLY 读 ASCII + binary_little_endian（property list 计数/索引类型可配置），写 ASCII + uchar 颜色；OFF 读 OFF/COFF/NOFF，写 COFF | 三种格式回读面数一致；PLY 量化颜色误差 ≤1/255；COFF 颜色无损 |
-| glTF 2.0 / GLB | 内嵌极简 JSON 解析 + base64；读 POSITION/NORMAL/COLOR_0/indices、节点 matrix/TRS；写完整 GLB 或 data URI `.gltf` | GLB / glTF 回读 8 面一致；`COLOR_0` 导出回读一致 |
+| glTF 2.0 / GLB | 内嵌极简 JSON 解析 + base64；读 POSITION/NORMAL/COLOR_0/indices、节点 matrix/TRS；写完整 GLB 或 data URI `.gltf`；**后续补充 CPU 蒙皮静止姿态（见 3.10）** | GLB / glTF 回读 8 面一致；`COLOR_0` 导出回读一致 |
 | 文件对话框 | 过滤器由 `mesh_io.cpp` 统一生成，打开/另存都覆盖 6 格式；无扩展名按过滤器补后缀 | 代码路径 + 自检覆盖分派，另存为对话框沿用剪贴板粘贴手法 |
 
 演示文件：`demo_model.ply/.off/.glb/.gltf`（同一钻石模型），实拍 `gui_shots_new/shot_formats.png` 显示 4 个并排。
@@ -182,6 +182,21 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | 编译报 `near` 重定义 | Windows 头文件宏污染 | 局部变量 `near` 改名 `adjacent` |
 | GUI 实拍看不到轮廓线 | 截图拍在切片完成前；且检测阈值过严（实际颜色 RGB 237/201/95） | 延长拍图等待；像素统计对比开关截图确认轮廓确实渲染 |
 
+### 3.10 glTF / GLB 蒙皮角色修复（2026-11-27，编译 + 145 自检 + GUI 实拍通过）
+
+**现象**：用户提供的两个带骨骼角色文件（`.gltf` + 同目录 `.bin`、`.glb`）能加载，HUD 也显示 11511 三角形，画面却只有地面网格、看不到人物。
+
+**根因**：这两个文件顶点在**绑定空间**（坐标 0.01 量级），真实形体必须由 `JOINTS_0`/`WEIGHTS_0` 与关节矩阵还原到约 3.5 单位。旧 `gltf_io.cpp` 只读 POSITION/NORMAL，忽略骨骼；结果模型缩成原点附近 0.036 单位的团块，相机最小距离又是 20 单位，小到亚像素。
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| CPU 蒙皮 | `readVec4Accessor` 读 JOINTS_0（byte/short）+ WEIGHTS_0（归一化），`readMat4Accessor` 读 inverseBindMatrices（MAT4，支持 byteStride）；`buildNodeWorld` + `buildSkins` 预计算 `关节世界矩阵 × IBM`；每顶点最多 4 骨加权还原静止姿态 | 合成带骨骼 glTF：关节平移 10、网格节点平移 100，断言顶点只落在 10..11；自检 3 项专项全过 |
+| 变换语义 | 蒙皮网格**不再施加节点自身 transform**（关节矩阵已含世界变换，重复会多放大 1.52×）；法线改 `applyDir` 只取 3×3，避免节点平移污染 | 上述「不重复施加」断言 + 全部旧 glTF 回读断言通过 |
+| 相机取景 | `resetCamera` 最小距离 20 → 2，按 `span*1.8` 取景，避免小模型被推远 | 实拍 `gui_shots_skin/shot_gltf.png`、`shot_glb.png`：角色与伞占画面大部分，轮廓清晰 |
+| 兼容性 | 非蒙皮 glTF/GLB、6 格式导出、切片、建模模式全部沿用原路径；`-DPCB_ENABLE_IMGUI=OFF` 降级构建同步验证 | 主构建 145/145；降级构建 145/145 |
+
+**边界**：只还原静止（bind）姿态，不播放 glTF 动画、不做逐帧变形；不支持贴图，角色呈现材质基色（glTF 白 / GLB 蓝）；不读多场景、外部多 buffer。
+
 ---
 
 ## 4. 未完成 / 已知限制
@@ -206,7 +221,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - 安装柱只能是固定圆柱 / 圆环柱，不支持异形
 - 查看器**不编辑导入的网格**：无选择、无变换、无网格修复、无测量
 - 渲染是单方向光 Blinn-Phong：**支持顶点色 / MTL `Kd` / PLY uchar 颜色 / COFF / glTF `COLOR_0`，不支持贴图 / 法线贴图 / 完整 MTL 材质**；STL 无颜色信息
-- glTF 读取只处理三角形列表（mode=4），不读贴图 / 骨骼 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）
+- glTF 读取只处理三角形列表（mode=4）；**骨骼只还原静止姿态，不播动画、不做逐帧变形**；不读贴图 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）
 - 简化阈值默认 40000，现为 `ModelManager` 构造参数（`main.cpp` 传入），不再硬编码在 `main.cpp`；简化结果**仅用于显示**。
 - HUD 依赖 Windows GDI（`gdi32`）与 comdlg32（`file_dialog.cpp` 有非 Windows 的空实现，但GL 主程序本就只跑 Windows）
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅
@@ -221,7 +236,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - ✅ 切片引擎零图形依赖，纳入 `CORE_SOURCES`；自检 21 项专项覆盖求交/闭环/层高/内孔/G-code/SVG/DXF。
 - 临时测试产物 `selftest_slice.*` / `slice_output.*` / `tmp_*` 已加入 `.gitignore`。
 - 仍无 CI、无单元测试框架（自检是单文件断言式，够用但不是框架）。
-- ✅ 已用 `-DPCB_ENABLE_IMGUI=OFF` 重建并跑 142 项自检，全绿，exe 正常生成。
+- ✅ 已用 `-DPCB_ENABLE_IMGUI=OFF` 重建并跑 145 项自检（含蒙皮专项），全绿，exe 正常生成。
 - 旧预览图（`preview_sphere.png` 等）是改动前的快照，不含新状态栏；新预览图由实拍脚本生成。
 - 文档与代码同步靠人工。
 
@@ -280,7 +295,8 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `c0821b6` | 为 `dev/next-stage` 添加 HANDOVER 交接文档 |
 | `ab440cf` | 可选 ImGui 面板 + main.cpp 分层 + PLY/OFF/glTF/GLB 六格式支持 + 121 项自检 |
 | `946feb5` / `f1ef23f` | 同步交接文档哈希 / 添加 `dev/next-stage` 变更说明（ImGui 源码清单与踩坑） |
-| 本轮 `dev/3d-slicing` | 3D 打印切片：层轮廓预览 + G-code/SVG/DXF 导出 + ImGui 切片参数区 + 142 项自检 + 实拍 |
+| `dev/3d-slicing` | 3D 打印切片：层轮廓预览 + G-code/SVG/DXF 导出 + ImGui 切片参数区 + 142 项自检 + 实拍 |
+| 本轮（同分支工作区） | glTF/GLB CPU 蒙皮静止姿态 + 相机取景修复 + 3 项专项自检（145 项），两个用户模型 GUI 实拍可见；未提交 |
 
 ---
 
@@ -291,7 +307,8 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - **GUI 实拍**：`python gui_capture.py gui_shots`（ctypes 枚举窗口 → GDI `BitBlt`/`GetDIBits` → 纯 Python zlib 写 PNG，无 PIL），脚本会模拟按键、`WM_DROPFILES` 多文件拖放、另存为对话框。启动 exe 时要用**项目根目录的绝对路径**（DLL 都在那里）并设 `GALLIUM_DRIVER=llvmpipe`。
 - **拖放模拟**：`PostMessageW(WM_DROPFILES=0x0233)` + `GlobalAlloc/GlobalLock`；ctypes 必须显式设 `restype/argtypes` 为 `c_void_p`，否则 64 位句柄被截断。
 - **射线验证开孔**：Möller–Trumbore 求交，检查孔中心处厚度区间内无面、非开孔区有面（比肉眼看截图可靠）。
-- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 142 项）；也可单独跑 `./build/selftest.exe`。
+- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 145 项）；也可单独跑 `./build/selftest.exe`。
+- **蒙皮可见性验证**：合成带骨骼 glTF 断言关节矩阵生效且不重复施加节点变换；真实角色用 GUI 实拍确认（只看 HUD 面数不够 —— 顶点在绑定空间时面数照样正确）。
 - **切片正确性验证**：无头切片盒体 / 圆管 / 球体，断言层数、轮廓闭合、even-odd 内孔不填充；G-code 断言指令齐全 + E 单调递增；`buildGCode` 不写文件便于直接比对字符串。
 - **截图轮廓看不见时**：别急着改代码，先用 Python 解 PNG（zlib + 扫线）统计暖色像素或对比开关前后截图的差异字节数——本轮实际颜色是 RGB 237/201/95，肉眼淡但确实渲染了；同时确认截图时机在切片完成之后。
 - **颜色链路验证**：无头自检检查 `#RRGGBB`/0..255 解析、MTL `Kd`、顶点色、合并补白、简化保色、OBJ 回读；
@@ -301,10 +318,10 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 ## 8. 下一个会话的建议起点
 
-1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片均已落地；142 项自检与 GUI 实拍同步完成。
-2. 若继续完善，按性价比排序：切片填充优化（层间交替角度 / 回抽 / 搭接，提升实际可打印性）、凹轮廓（even-odd 多区间，不引入 CSG）、glTF 扩展（多 buffer / 贴图）、`O` 多选与另存为补实拍。
+1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片、glTF/GLB 蒙皮静止姿态均已落地；145 项自检与 GUI 实拍同步完成。
+2. 若继续完善，按性价比排序：切片填充优化（层间交替角度 / 回抽 / 搭接）、凹轮廓（even-odd 多区间，不引入 CSG）、glTF 贴图/动画姿势（当前仅材质基色与静止姿态）、`O` 多选与另存为补实拍。
 3. ImGui 面板目前只改内存参数、不写回 ini；如需固化参数，可做「导出当前参数为新 ini」按钮。
-4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 142 项自检并全绿（切片引擎不依赖 ImGui，已实测）。
+4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 145 项自检并全绿（切片与蒙皮都不依赖 ImGui，已实测）。
 
 **不要做的事**：不要把项目拉回「动画软件 / 编辑器」方向；不要为了「纯 C」推翻现有 C++11 代码；不要移除 `config.ini` + 快捷键替代方案；不要为圆形开孔贸然引入 CSG 库（轮廓条带化已经够用，破坏零外部几何依赖不划算）。
 
@@ -326,7 +343,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `case_builder.h/cpp` | 配置解析（含 5 个颜色字段）、轮廓开孔、外壳与 5 种形状生成、分件生成 |
 | `math3d.h` | `Vec3` / `Mat4`（复用自 `blackhole_simulation`） |
 | `slicer.h/cpp` | 3D 切片引擎（三角-平面求交 / 轮廓缝合 / 外壳偏移 / 填充 / G-code·SVG·DXF / ini 解析） |
-| `selftest.cpp` | 142 项无头回归自检（含 21 项切片专项，纳入 CMake 与构建脚本） |
+| `selftest.cpp` | 145 项无头回归自检（含 21 项切片专项 + 3 项蒙皮专项，纳入 CMake 与构建脚本） |
 | `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图） |
 | `demo_model.ply/.off/.glb/.gltf` | 同一模型的四种新格式演示文件 |
 | `config.ini` / `config_*.ini` | 默认配置 + 示例（含 `config_round_cutout/slot.ini`、`config_colors.ini`） |

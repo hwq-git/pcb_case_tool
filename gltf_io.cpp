@@ -184,6 +184,7 @@ static int compCount(const std::string& t) {
     if (t=="VEC2") return 2;
     if (t=="VEC3") return 3;
     if (t=="VEC4") return 4;
+    if (t=="MAT4") return 16;   // inverseBindMatrices
     return 0;
 }
 struct AccessorInfo { size_t base=0, stride=0, count=0, comp=0, ncomp=0; };
@@ -238,11 +239,89 @@ static bool readIndexAccessor(const JV& root, const std::vector<unsigned char>& 
         out[i]=(uint32_t)compFloat(bin.data()+ai.base+i*ai.stride,ct,false);
     return true;
 }
+// 读取 VEC4 属性（JOINTS_0 / WEIGHTS_0），输出按 4 个分量展平
+static bool readVec4Accessor(const JV& root, const std::vector<unsigned char>& bin,
+                             int idx, std::vector<float>& out, bool normalize, std::string* err) {
+    AccessorInfo ai;
+    if (!accessorInfo(root,idx,ai,err)) return false;
+    if (ai.ncomp!=4) { if(err) *err="glTF JOINTS_0/WEIGHTS_0 必须是 VEC4"; return false; }
+    if (ai.base+ai.stride*(ai.count-1)+4*ai.comp>bin.size()) {
+        if(err) *err="glTF 蒙皮属性数据越界";
+        return false;
+    }
+    int ct=root.get("accessors").arr[idx].get("componentType").asInt(5126);
+    out.resize(ai.count*4);
+    for (size_t i=0;i<ai.count;++i) {
+        const unsigned char* p=bin.data()+ai.base+i*ai.stride;
+        for (int c=0;c<4;++c) out[i*4+c]=compFloat(p+c*ai.comp,ct,normalize);
+    }
+    return true;
+}
+// glTF MAT4 是列主序 16 个 float，与 Mat4::m 布局一致
+static bool readMat4Accessor(const JV& root, const std::vector<unsigned char>& bin,
+                             int idx, std::vector<Mat4>& out, std::string* err) {
+    AccessorInfo ai;
+    if (!accessorInfo(root,idx,ai,err)) return false;
+    if (ai.ncomp!=16) { if(err) *err="glTF inverseBindMatrices 必须是 MAT4"; return false; }
+    if (ai.base+ai.stride*(ai.count-1)+16*ai.comp>bin.size()) {
+        if(err) *err="glTF inverseBindMatrices 数据越界";
+        return false;
+    }
+    int ct=root.get("accessors").arr[idx].get("componentType").asInt(5126);
+    out.resize(ai.count);
+    for (size_t i=0;i<ai.count;++i) {
+        const unsigned char* p=bin.data()+ai.base+i*ai.stride;
+        for (int k=0;k<16;++k) out[i].m[k]=compFloat(p+k*ai.comp,ct,false);
+    }
+    return true;
+}
 
 static Vec3 applyMat4(const Mat4& m, const Vec3& p) {
     return Vec3(m.m[0]*p.x+m.m[4]*p.y+m.m[8]*p.z+m.m[12],
                 m.m[1]*p.x+m.m[5]*p.y+m.m[9]*p.z+m.m[13],
                 m.m[2]*p.x+m.m[6]*p.y+m.m[10]*p.z+m.m[14]);
+}
+// 法线只取左上 3x3：带平移的节点矩阵不能整体作用在方向上
+static Vec3 applyDir(const Mat4& m, const Vec3& p) {
+    return Vec3(m.m[0]*p.x+m.m[4]*p.y+m.m[8]*p.z,
+                m.m[1]*p.x+m.m[5]*p.y+m.m[9]*p.z,
+                m.m[2]*p.x+m.m[6]*p.y+m.m[10]*p.z);
+}
+struct SkinData { std::vector<Mat4> joint; };   // joint[i] = 关节世界矩阵 * IBM[i]
+
+static Mat4 nodeMatrix(const JV& node);   // 定义在下方，先声明给 buildNodeWorld
+static void buildNodeWorld(const JV& nodes, int idx, const Mat4& parent,
+                           std::vector<Mat4>& world, int depth) {
+    if (depth>32 || idx<0 || (size_t)idx>=nodes.arr.size()) return;
+    const JV& n=nodes.arr[idx];
+    Mat4 w=parent*nodeMatrix(n);
+    world[idx]=w;
+    const JV& children=n.get("children");
+    for (size_t i=0;i<children.arr.size();++i)
+        buildNodeWorld(nodes,children.arr[i].asInt(-1),w,world,depth+1);
+}
+static std::vector<SkinData> buildSkins(const JV& root, const std::vector<unsigned char>& bin,
+                                        const std::vector<Mat4>& nodeWorld, std::string* err) {
+    std::vector<SkinData> skins;
+    const std::vector<JV>& arr=root.get("skins").arr;
+    for (size_t s=0;s<arr.size();++s) {
+        SkinData sd;
+        int ibmIdx=arr[s].get("inverseBindMatrices").asInt(-1);
+        std::vector<Mat4> ibm;
+        if (ibmIdx>=0 && readMat4Accessor(root,bin,ibmIdx,ibm,err)) {
+            // 有 IBM 才做绑定矩阵变换；缺失时按单位矩阵处理
+        } else if (ibmIdx>=0) {
+            ibm.clear();
+        }
+        const std::vector<JV>& joints=arr[s].get("joints").arr;
+        for (size_t j=0;j<joints.size();++j) {
+            int node=joints[j].asInt(-1);
+            Mat4 jw=(node>=0 && (size_t)node<nodeWorld.size())?nodeWorld[node]:Mat4();
+            sd.joint.push_back(jw * (j<ibm.size()?ibm[j]:Mat4()));
+        }
+        skins.push_back(sd);
+    }
+    return skins;
 }
 static Mat4 nodeMatrix(const JV& node) {
     const JV& mat=node.get("matrix");
@@ -271,7 +350,9 @@ static Mat4 nodeMatrix(const JV& node) {
 }
 
 static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>& bin,
-                               int meshIdx, const Mat4& transform, Mesh& out, std::string* err) {
+                               int meshIdx, const Mat4& transform,
+                               const std::vector<SkinData>* skins, int skinIdx,
+                               Mesh& out, std::string* err) {
     const JV& meshes=root.get("meshes");
     if (meshIdx<0||(size_t)meshIdx>=meshes.arr.size()) return;
     const JV& prims=meshes.arr[meshIdx].get("primitives");
@@ -310,8 +391,42 @@ static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>&
                 }
             }
         }
-        for (size_t k=0;k<pos.size();++k) pos[k]=applyMat4(transform,pos[k]);
-        if (hasNor) for (size_t k=0;k<nor.size();++k) nor[k]=normalize(applyMat4(transform,nor[k]));
+        // 蒙皮：在 CPU 上按静止姿态把 JOINTS_0 / WEIGHTS_0 应用到绑定空间顶点。
+        // joint 矩阵 = 关节世界矩阵 × inverseBindMatrix，已含网格节点的世界变换，
+        // 因此蒙皮网格不再重复施加节点自身 transform（否则模型被额外放大/平移）。
+        std::vector<float> jointF, weightF;
+        bool useSkin=skins && skinIdx>=0 && (size_t)skinIdx<skins->size()
+                     && !(*skins)[skinIdx].joint.empty();
+        if (useSkin) {
+            int ji=prim.get("attributes").get("JOINTS_0").asInt(-1);
+            int wi=prim.get("attributes").get("WEIGHTS_0").asInt(-1);
+            useSkin=ji>=0 && wi>=0
+                    && readVec4Accessor(root,bin,ji,jointF,false,err)
+                    && readVec4Accessor(root,bin,wi,weightF,true,err)
+                    && jointF.size()==pos.size()*4 && weightF.size()==pos.size()*4;
+        }
+        if (useSkin) {
+            const std::vector<Mat4>& jm=(*skins)[skinIdx].joint;
+            for (size_t k=0;k<pos.size();++k) {
+                Vec3 p(0,0,0), n(0,0,0);
+                float wsum=0.0f;
+                for (int c=0;c<4;++c) {
+                    float w=weightF[k*4+c];
+                    size_t jn=(size_t)jointF[k*4+c];
+                    if (w==0.0f || jn>=jm.size()) continue;
+                    p = p + applyMat4(jm[jn],pos[k])*w;
+                    if (hasNor) n = n + applyDir(jm[jn],nor[k])*w;
+                    wsum += w;
+                }
+                if (std::fabs(wsum)>1e-8f) {
+                    pos[k]=p/wsum;
+                    if (hasNor) nor[k]=normalize(n/wsum);
+                }
+            }
+        } else {
+            for (size_t k=0;k<pos.size();++k) pos[k]=applyMat4(transform,pos[k]);
+            if (hasNor) for (size_t k=0;k<nor.size();++k) nor[k]=normalize(applyDir(transform,nor[k]));
+        }
         Mesh part;
         for (size_t k=0;k+2<ids.size();k+=3) {
             if (ids[k]>=pos.size()||ids[k+1]>=pos.size()||ids[k+2]>=pos.size()) continue;
@@ -329,16 +444,17 @@ static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>&
     }
 }
 static void visitNode(const JV& root, const std::vector<unsigned char>& bin,
-                      int nodeIdx, const Mat4& parent, Mesh& out, int depth, std::string* err) {
+                      int nodeIdx, const Mat4& parent,
+                      const std::vector<SkinData>* skins, Mesh& out, int depth, std::string* err) {
     if (depth>32) return;
     const JV& nodes=root.get("nodes");
     if (nodeIdx<0||(size_t)nodeIdx>=nodes.arr.size()) return;
     const JV& n=nodes.arr[nodeIdx];
     Mat4 world=parent*nodeMatrix(n);
-    loadMeshPrimitives(root,bin,n.get("mesh").asInt(-1),world,out,err);
+    loadMeshPrimitives(root,bin,n.get("mesh").asInt(-1),world,skins,n.get("skin").asInt(-1),out,err);
     const JV& children=n.get("children");
     for (size_t i=0;i<children.arr.size();++i)
-        visitNode(root,bin,children.arr[i].asInt(-1),world,out,depth+1,err);
+        visitNode(root,bin,children.arr[i].asInt(-1),world,skins,out,depth+1,err);
 }
 
 } // namespace
@@ -392,17 +508,31 @@ bool loadGLTF(const std::string& path, Mesh& out, std::string* err) {
         }
     }
     Mat4 identity;
+    // 每个节点的完整世界矩阵：关节矩阵要用，不能只看网格节点自身
+    const JV& nodes=root.get("nodes");
+    std::vector<bool> isChild(nodes.arr.size(),false);
+    for (size_t i=0;i<nodes.arr.size();++i) {
+        const std::vector<JV>& ch=nodes.arr[i].get("children").arr;
+        for (size_t j=0;j<ch.size();++j) {
+            int c=ch[j].asInt(-1);
+            if (c>=0 && (size_t)c<isChild.size()) isChild[c]=true;
+        }
+    }
+    std::vector<Mat4> nodeWorld(nodes.arr.size());
+    for (size_t i=0;i<nodes.arr.size();++i)
+        if (!isChild[i]) buildNodeWorld(nodes,(int)i,identity,nodeWorld,0);
+    std::vector<SkinData> skins=buildSkins(root,bin,nodeWorld,err);
+
     const JV& scenes=root.get("scenes");
     if (!scenes.arr.empty()) {
         int si=root.get("scene").asInt(0);
         if (si<0||(size_t)si>=scenes.arr.size()) si=0;
         const JV& ns=scenes.arr[si].get("nodes");
         for (size_t i=0;i<ns.arr.size();++i)
-            visitNode(root,bin,ns.arr[i].asInt(-1),identity,out,0,err);
+            visitNode(root,bin,ns.arr[i].asInt(-1),identity,&skins,out,0,err);
     } else {
-        const JV& nodes=root.get("nodes");
         for (size_t i=0;i<nodes.arr.size();++i)
-            visitNode(root,bin,(int)i,identity,out,0,err);
+            visitNode(root,bin,(int)i,identity,&skins,out,0,err);
     }
     if (out.idx.empty()) { if(err) *err="glTF 没有可读取的三角形"; return false; }
     out.name=isGLB?"GLB":"glTF";
