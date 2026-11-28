@@ -614,7 +614,30 @@ int main() {
            "OBJ/MTL map_Kd 与 vt 同步解析");
         ok(obj.uv.size()==6 && std::fabs(obj.uv[1].y-1.0f)<1e-5f
            && std::fabs(obj.uv[2].x-1.0f)<1e-5f && obj.texId[0]==0
-           && obj.textures[0].flipY==false, "OBJ UV 与贴图索引有效，V 不翻转");
+           && obj.textures[0].flipY==true, "OBJ UV 与贴图索引有效，V 翻转（Blender 原点左下）");
+
+        // 无 MTL（或 MTL 无贴图）的 OBJ 自带 vt 也必须保留，
+        // 否则单独拖入贴图时 applyTextureToMesh 会退化成 XZ 平面投影，贴图完全错位。
+        const char* uvOBJ="selftest_no_mtl_uv.obj";
+        {
+            std::ofstream uf=saveMeshFile(uvOBJ,std::ios::out);
+            uf<<"o no_mtl\n"
+              <<"v 0 0 0\nv 1 0 0\nv 0 0 1\n"
+              <<"vt 0.2 0.3\nvt 0.8 0.3\nvt 0.2 0.9\n"
+              <<"vn 0 1 0\n"
+              <<"f 1/1/1 2/2/1 3/3/1\n";
+        }
+        Mesh nm;
+        ok(loadOBJ(uvOBJ,nm,&err) && nm.hasUV() && nm.uv.size()==nm.pos.size()
+           && std::fabs(nm.uv[0].x-0.2f)<1e-5f && std::fabs(nm.uv[2].y-0.9f)<1e-5f,
+           "OBJ 缺 MTL 时仍保留 vt 原始 UV（不依赖贴图）");
+        ok(!nm.hasTextures(), "无 MTL OBJ 不会被误判为含贴图");
+        // 单独贴图必须沿用原始 UV，不能覆盖为 XZ 投影（本例 XZ 投影会得到 0/1 极值）
+        MeshTexture plainTex;
+        ok(loadTextureFile("test_texture.png",false,plainTex,&err)
+           && applyTextureToMesh(nm,plainTex)
+           && std::fabs(nm.uv[0].x-0.2f)<1e-5f && std::fabs(nm.uv[1].x-0.8f)<1e-5f,
+           "单独贴图沿用 OBJ 原始 UV 而非 XZ 平面投影");
 
         const char* gtf="selftest_tex.gltf";
         { std::ofstream gf=saveMeshFile(gtf,std::ios::out); gf<<makeTexturedGLTF(); }
@@ -667,6 +690,21 @@ int main() {
         OpenReport rep=mm.openFiles({"test_model.obj","test_texture.png"});
         ok(rep.loaded==1 && rep.textured==1 && mm.displayMesh().hasTextures(),
            "独立图片与模型一起打开时作为贴图应用");
+        ok(mm.displayMesh().textures.size()==1 && mm.displayMesh().textures[0].flipY==true,
+           "OBJ + 独立图片时 V 翻转（Blender UV 原点左下）");
+
+        // glTF/GLB 的 UV 原点在左上，独立图片贴到它上面时不能翻转 V。
+        const char* texGLB="selftest_standalone.glb";
+        {
+            Mesh glbMesh; std::string ge;
+            ok(loadOBJ("test_model.obj",glbMesh,&ge), "准备独立贴图用的网格");
+            ok(saveGLB(texGLB,glbMesh,&ge), "导出 GLB 供独立贴图测试");
+        }
+        ModelManager mmGLB;
+        OpenReport repGLB=mmGLB.openFiles({texGLB,"test_texture.png"});
+        ok(repGLB.loaded==1 && mmGLB.displayMesh().textures.size()==1
+           && mmGLB.displayMesh().textures[0].flipY==false,
+           "GLB + 独立图片时 V 不翻转（glTF UV 原点左上）");
     }
 
     std::printf("\n===== 结果: %d 通过 / %d 失败 =====\n", gPass, gFail);

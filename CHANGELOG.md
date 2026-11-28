@@ -1,11 +1,25 @@
-# 变更说明（2026-11-27）
+# 变更说明（2026-11-28）
 
-> 五轮变更按时间倒序记录：贴图颜色 / UV 修复 → 3D 文件贴图支持 → glTF/GLB 蒙皮修复 → `dev/3d-slicing`（3D 打印切片）→ `dev/next-stage`（可选 ImGui + 六格式）。
+> 六轮变更按时间倒序记录：OBJ 贴图位置修复 → 贴图颜色 / UV 修复 → 3D 文件贴图支持 → glTF/GLB 蒙皮修复 → `dev/3d-slicing`（3D 打印切片）→ `dev/next-stage`（可选 ImGui + 六格式）。
 > **配套文档**：[`README.md`](README.md) 用法、[`TUTORIAL.md`](TUTORIAL.md) 教程、[`PROJECT_STATUS.md`](PROJECT_STATUS.md) 完整状态与全量踩坑表、[`HANDOVER.md`](HANDOVER.md) 接手入口
 
 ---
 
-## 本轮：贴图颜色 / UV 修复（2026-11-27 晚，已提交 `557dde4`）
+## 本轮：OBJ 贴图位置修复（2026-11-28，待提交）
+
+**现象**：用户哪吒手办 OBJ + 独立贴图 `material_0.png` 加载后贴图位置完全错乱、出现红黑乱色块。自检 **158 → 165** 项，全通过。
+
+| 变更 | 文件 |
+|---|---|
+| `loadOBJ` 无条件保留 `vt` 原始 UV（原先绑在 `anyTex` 上，缺 MTL 时全丢）；顶点无 `vt` 索引记 -1 而非误用 0；`texId` 仍只在 `anyTex` 时写入 | `mesh.cpp` |
+| 修正 V 方向：OBJ/Blender UV 原点在左下需翻转，`map_Kd` 贴图改回 `flipY=true`；新增 `textureNeedsFlipV()`，独立贴图按目标模型格式决定（obj=true / gltf,glb=false） | `mesh.cpp`, `model_manager.cpp` |
+| 新增 7 项专项断言：缺 MTL 保留 UV、不误判含贴图、独立贴图沿用原始 UV、OBJ+独立图片翻转、GLB+独立图片不翻转；更新 OBJ MTL `flipY=true` 断言 | `selftest.cpp` |
+
+**验证**：主构建 **165 / 165**；GUI 实拍 `gui_shots_nezha/final2.png`（哪吒正面：黑发双丸子头、清晰五官、金色铠甲、红色混天绫、火尖枪、莲花底座全部正确），`regression_swimsuit.png`（泳装 GLB 未受影响）。
+
+---
+
+## 上一轮：贴图颜色 / UV 修复（2026-11-27 晚，已提交 `557dde4`）
 
 **现象**：用户 GLB（泳装角色 + 伞）贴图发白、伞橙色扇形位置与在线查看器相反；模型与图片分开时 UV 看起来完全错乱。自检 **157 → 158** 项，全通过。
 
@@ -17,7 +31,7 @@
 | `baseColorFactor` 调制 `COLOR_0`；UV / COLOR_0 / JOINTS_0 / WEIGHTS_0 按 `accessor.normalized` 归一化；外部 `.bin` / 图片 URI 做百分号解码 | `gltf_io.cpp` |
 | 新增「简化后逐顶点 UV 保持不同」断言；`gui_capture.py` 增加 `user_texture` 场景（环境变量 `PCB_CAPTURE_FILES` 指定模型 + 贴图路径） | `selftest.cpp`, `gui_capture.py` |
 
-**验证**：主构建与 `-DPCB_ENABLE_IMGUI=OFF` 降级构建均 **158 / 158**。GUI 实拍 `gui_shots_texture_fix/shot_angle2.png`（正面）中泳装、伞橙色扇形的位置与用户参考图一致，颜色不再发白。
+**验证**：主构建与 `-DPCB_ENABLE_IMGUI=OFF` 降级构建均 **158 / 158**（当时数字）。GUI 实拍 `gui_shots_texture_fix/shot_angle2.png`（正面）中泳装、伞橙色扇形的位置与用户参考图一致，颜色不再发白。
 
 ---
 

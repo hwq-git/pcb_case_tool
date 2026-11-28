@@ -2,8 +2,8 @@
 
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
 > **新分支入口**：`HANDOVER.md`（`dev/3d-slicing` 分支，从 `dev/next-stage`/`f1ef23f` 切出）。本文保留完整历史与细节。
-> **更新时间**：2026-11-27（贴图颜色 / UV 修复：sRGB 采样、去掉多余 V 翻转、保留简化后的逐顶点 UV；自检扩到 158 项）
-> **Git 状态**：`dev/3d-slicing` 分支，本轮修复 `557dde4`（157→158 项），工作区干净。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
+> **更新时间**：2026-11-28（OBJ 贴图位置错乱修复：缺 MTL 保留 vt、OBJ 的 V 方向独立处理；自检扩到 165 项）
+> **Git 状态**：`dev/3d-slicing` 分支，历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）；本轮 OBJ 贴图修复 158→165 项待提交。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
@@ -56,7 +56,7 @@ cd pcb_case_tool
 ./run.sh config_sphere.ini        # 指定配置启动
 ./run.sh "D:/中文路径/模型.obj"   # 命令行直接打开 3D 模型
 ./run.sh a.stl b.obj              # 一次打开多个模型（并排显示）
-./build/selftest.exe              # 单独跑 158 项回归自检
+./build/selftest.exe              # 单独跑 165 项回归自检
 python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另存为）
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板 + 四种新格式
 python gui_capture.py gui_shots_slice slice slice_export slice_imgui  # 切片预览/导出/面板
@@ -210,19 +210,30 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 **踩坑**：`MeshTexture.flipY` 必须逐贴图记录——早期误判 glTF 需要翻转 V，实际 stb 解码后首行就是图片顶行、直接上传后 v=0 已对应顶行，再翻一次会上下颠倒；glTF 材质 `baseColorFactor` 是调制色而非替代色，有贴图时仍要写入 `col`，否则 `C` 键语义会变；`mergeMesh` 若不去重，同一张 1024² 贴图会随 primitive 重复上传多份。
 
-### 3.12 贴图颜色 / UV 修复（2026-11-27，编译 + 158 自检 + GUI 实拍通过）
+### 3.12 贴图颜色 / UV 修复（2026-11-27，编译 + 165 自检 + GUI 实拍通过）
 
 用户提供单个 GLB（泳装角色 + 伞）时颜色发白、贴图方向与在线查看器不一致；模型与图片分开打开时位置更乱。定位到三个独立问题并修复：
 
 | 现象 | 根因 | 修复 |
 |---|---|---|
 | 整体发白、皮肤/泳装饱和度明显偏低 | PNG/JPEG 解码结果是 sRGB 字节，着色器末尾却又做 `pow(1/2.2)`；纹理按线性上传等于做了两次 gamma | `makeTextureGL` 改用 `GL_SRGB8_ALPHA8` 内部格式，由 GL 先转线性，再交给原有色调映射与 gamma 输出 |
-| 伞橙色扇形与参考图左右相反、贴图上下/左右错位 | 误以为 glTF UV 原点在左上就必须在采样时翻 V；但 stb 首行即顶行、直接上传后 v=0 已对应顶行，再翻一次等于镜像 | glTF 图片解码改为 `flipY=false`；OBJ 与独立图片本来就是 false，三条链路一致 |
+| 伞橙色扇形与参考图左右相反、贴图上下/左右错位 | 误以为 glTF UV 原点在左上就必须在采样时翻 V；但 stb 首行即顶行、直接上传后 v=0 已对应顶行，再翻一次等于镜像 | glTF 图片解码改为 `flipY=false`（OBJ 当初也被一并改成 false，**后发现是错的，见 3.13**） |
 | 超过 4 万面简化后贴图塌成单色块 / 外置贴图看起来完全错乱 | `simplifyMesh` 把三角形 3 个顶点的 UV 都写成首顶点 UV | 逐顶点保留原始索引对应的 UV 与 texId；新增专项断言防止回归 |
 
 附带修正：`baseColorFactor` 现在也调制 `COLOR_0`（glTF 规范语义）；UV/COLOR_0/JOINTS_0/WEIGHTS_0 按 `accessor.normalized` 决定是否归一化；外部 `.bin` 与图片 URI 先做百分号解码，兼容中文/空格路径。
 
-**验证**：`./build_mingw.sh` **158 / 158**；GUI 实拍 `gui_shots_texture_fix/shot_user_texture.png`、`shot_angle2.png`（正面）中泳装、伞橙色扇形与参考图一致，颜色不再发白；`shot_external_front.png`（GLB + 独立 PNG）贴图沿 UV 连续分布，不再出现错乱色块。
+**验证**：`./build_mingw.sh` **158 / 158**（当时数字）；GUI 实拍 `gui_shots_texture_fix/shot_user_texture.png`、`shot_angle2.png`（正面）中泳装、伞橙色扇形与参考图一致，颜色不再发白；`shot_external_front.png`（GLB + 独立 PNG）贴图沿 UV 连续分布，不再出现错乱色块。
+
+### 3.13 OBJ 贴图位置错乱修复（2026-11-28，编译 + 165 自检 + GUI 实拍通过）
+
+用户提供哪吒手办 OBJ + 独立贴图（`material_0.png`）时模型出现红黑乱色块、贴图位置完全不对。定位到两个独立问题：
+
+| 现象 | 根因 | 修复 |
+|---|---|---|
+| 贴图被平铺到俯视投影、颜色与身体部位完全对不上 | `loadOBJ` 把 UV 写入绑在 `anyTex`（MTL 是否成功加载 `map_Kd`）上；该 OBJ 缺 `material.mtl`，导致 22837 个 `vt` 全被丢弃。之后独立贴图走 `applyTextureToMesh`，发现 `hasUV()` 为假就退化成 **XZ 平面投影**，整张图被平铺到俯视图 | `loadOBJ` 无条件保留 `vt` 原始 UV（不依赖 MTL），顶点缺 `vt` 索引时记 -1 而非误用 0；`texId` 仍只在 `anyTex` 时写入 |
+| 保留 UV 后贴图上下颠倒（脸/发髻错位、糊成色块） | 3.12 为修 glTF 误把 **OBJ 也改成 `flipY=false`**。实际两种 UV 原点约定不同：OBJ/Blender 原点在左下（v=0 是图片底行）需翻转 V，glTF 规范原点在左上不翻转 | `mesh.cpp` 的 MTL `map_Kd` 改回 `flipY=true`；新增 `textureNeedsFlipV()`，独立贴图按目标模型扩展名决定 V 方向（obj=true / gltf,glb=false） |
+
+**验证**：`./build_mingw.sh` **165 / 165**（新增 7 项 OBJ UV/方向专项：缺 MTL 保留 UV、不误判含贴图、独立贴图沿用原始 UV、OBJ+独立图片翻转、GLB+独立图片不翻转等）；GUI 实拍 `gui_shots_nezha/final2.png`（原始 OBJ + 原始贴图，正面）中哪吒黑发双丸子头、清晰五官、金色铠甲、红色混天绫、火尖枪、莲花底座全部位置正确；`regression_swimsuit.png` 确认泳装 GLB 未被本轮改动破坏。
 
 ---
 
@@ -263,7 +274,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - ✅ 切片引擎零图形依赖，纳入 `CORE_SOURCES`；自检 21 项专项覆盖求交/闭环/层高/内孔/G-code/SVG/DXF。
 - 临时测试产物 `selftest_slice.*` / `slice_output.*` / `tmp_*` 已加入 `.gitignore`。
 - 仍无 CI、无单元测试框架（自检是单文件断言式，够用但不是框架）。
-- ✅ 已用 `-DPCB_ENABLE_IMGUI=OFF` 重建并跑 158 项自检（含蒙皮与贴图专项），全绿，exe 正常生成。
+- ✅ 已用 `-DPCB_ENABLE_IMGUI=OFF` 重建并跑 165 项自检（含蒙皮与贴图专项），全绿，exe 正常生成。
 - 旧预览图（`preview_sphere.png` 等）是改动前的快照，不含新状态栏；新预览图由实拍脚本生成。
 - 文档与代码同步靠人工。
 
@@ -325,7 +336,8 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `dev/3d-slicing` | 3D 打印切片：层轮廓预览 + G-code/SVG/DXF 导出 + ImGui 切片参数区 + 142 项自检 + 实拍 |
 | `acc8e43` | glTF/GLB CPU 蒙皮静止姿态 + 相机取景修复 + 3 项专项自检（145 项），两个用户模型 GUI 实拍可见 |
 | `a484861` | 打开 3D 文件时显示贴图：glTF 基础色贴图 / OBJ+MTL `map_Kd` / 独立图片，vendored stb_image + GPU 分组绘制 + 12 项专项自检（157 项） |
-| 本轮 | 贴图颜色 / UV 修复：sRGB 上传、去掉多余 V 翻转、保留简化后的逐顶点 UV、URI 百分号解码 + 1 项专项自检（158 项） |
+| `557dde4` | 贴图颜色 / UV 修复：sRGB 上传、glTF 去掉多余 V 翻转、保留简化后的逐顶点 UV、URI 百分号解码（158 项） |
+| 本轮 | OBJ 贴图位置修复：缺 MTL 仍保留 vt 原始 UV、OBJ 的 V 方向独立处理（MTL + 独立贴图）、7 项专项自检（165 项） |
 
 ---
 
@@ -336,7 +348,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - **GUI 实拍**：`python gui_capture.py gui_shots`（ctypes 枚举窗口 → GDI `BitBlt`/`GetDIBits` → 纯 Python zlib 写 PNG，无 PIL），脚本会模拟按键、`WM_DROPFILES` 多文件拖放、另存为对话框。启动 exe 时要用**项目根目录的绝对路径**（DLL 都在那里）并设 `GALLIUM_DRIVER=llvmpipe`。
 - **拖放模拟**：`PostMessageW(WM_DROPFILES=0x0233)` + `GlobalAlloc/GlobalLock`；ctypes 必须显式设 `restype/argtypes` 为 `c_void_p`，否则 64 位句柄被截断。
 - **射线验证开孔**：Möller–Trumbore 求交，检查孔中心处厚度区间内无面、非开孔区有面（比肉眼看截图可靠）。
-- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 158 项）；也可单独跑 `./build/selftest.exe`。
+- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 165 项）；也可单独跑 `./build/selftest.exe`。
 - **蒙皮可见性验证**：合成带骨骼 glTF 断言关节矩阵生效且不重复施加节点变换；真实角色用 GUI 实拍确认（只看 HUD 面数不够 —— 顶点在绑定空间时面数照样正确）。
 - **切片正确性验证**：无头切片盒体 / 圆管 / 球体，断言层数、轮廓闭合、even-odd 内孔不填充；G-code 断言指令齐全 + E 单调递增；`buildGCode` 不写文件便于直接比对字符串。
 - **截图轮廓看不见时**：别急着改代码，先用 Python 解 PNG（zlib + 扫线）统计暖色像素或对比开关前后截图的差异字节数——本轮实际颜色是 RGB 237/201/95，肉眼淡但确实渲染了；同时确认截图时机在切片完成之后。
@@ -347,10 +359,10 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 ## 8. 下一个会话的建议起点
 
-1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图与本轮颜色/UV 修复均已落地；158 项自检与 GUI 实拍同步完成。
+1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图与本轮颜色/UV 修复均已落地；165 项自检与 GUI 实拍同步完成。
 2. 若继续完善，按性价比排序：切片填充优化（层间交替角度 / 回抽 / 搭接）、凹轮廓（even-odd 多区间，不引入 CSG）、glTF 法线/粗糙度贴图与动画姿势、`O` 多选与另存为补实拍。
 3. ImGui 面板目前只改内存参数、不写回 ini；如需固化参数，可做「导出当前参数为新 ini」按钮。
-4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 158 项自检并全绿（切片、蒙皮与贴图都不依赖 ImGui，已实测）。
+4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 165 项自检并全绿（切片、蒙皮与贴图都不依赖 ImGui，已实测）。
 
 **不要做的事**：不要把项目拉回「动画软件 / 编辑器」方向；不要为了「纯 C」推翻现有 C++11 代码；不要移除 `config.ini` + 快捷键替代方案；不要为圆形开孔贸然引入 CSG 库（轮廓条带化已经够用，破坏零外部几何依赖不划算）。
 
@@ -373,7 +385,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `case_builder.h/cpp` | 配置解析（含 5 个颜色字段）、轮廓开孔、外壳与 5 种形状生成、分件生成 |
 | `math3d.h` | `Vec3` / `Mat4`（复用自 `blackhole_simulation`） |
 | `slicer.h/cpp` | 3D 切片引擎（三角-平面求交 / 轮廓缝合 / 外壳偏移 / 填充 / G-code·SVG·DXF / ini 解析） |
-| `selftest.cpp` | 158 项无头回归自检（含 21 项切片专项 + 3 项蒙皮专项 + 13 项贴图专项，纳入 CMake 与构建脚本） |
+| `selftest.cpp` | 165 项无头回归自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项，纳入 CMake 与构建脚本） |
 | `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图） |
 | `demo_model.ply/.off/.glb/.gltf` | 同一模型的四种新格式演示文件 |
 | `config.ini` / `config_*.ini` | 默认配置 + 示例（含 `config_round_cutout/slot.ini`、`config_colors.ini`） |

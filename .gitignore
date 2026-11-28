@@ -12,6 +12,7 @@ model_export.stl
 model_export.obj
 selftest_tmp.*
 selftest_*.obj
+selftest_*.glb
 selftest_slice.*
 slice_output.*
 tmp_*

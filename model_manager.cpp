@@ -11,6 +11,16 @@ std::string ModelManager::baseName(const std::string& p) {
     return s==std::string::npos?p:p.substr(s+1);
 }
 
+// UV 原点约定：OBJ/Blender 为左下（v=0 是图片底行）需翻转 V；
+// glTF 规范为左上（v=0 即图片顶行）不翻转。stb 解码首行是图片顶行。
+bool textureNeedsFlipV(const std::string& modelPath) {
+    size_t dot=modelPath.find_last_of('.');
+    if (dot==std::string::npos) return false;
+    std::string e=modelPath.substr(dot+1);
+    for (size_t i=0;i<e.size();++i) e[i]=(char)std::tolower((unsigned char)e[i]);
+    return e=="obj";   // gltf/glb 及无 UV 格式（stl/ply/off）不翻转
+}
+
 void ModelManager::clear() {
     mModels.clear();
     mDisplay.clear();
@@ -88,6 +98,7 @@ OpenReport ModelManager::openFiles(const std::vector<std::string>& paths) {
         }
     }
     // 随模型传入的图片作为显式贴图：1 张覆盖全部模型，多张按顺序对应。
+    // V 方向按目标模型格式决定：OBJ/Blender UV 原点在左下需翻转，glTF 原点在左上不翻转。
     if (!texPaths.empty()) {
         for (size_t t=0;t<texPaths.size();++t) {
             MeshTexture tex; std::string texErr;
@@ -97,8 +108,10 @@ OpenReport ModelManager::openFiles(const std::vector<std::string>& paths) {
             }
             for (size_t i=0;i<loaded.size();++i) {
                 if (texPaths.size()>1 && i!=t%loaded.size()) continue;
-                applyTextureToMesh(loaded[i].display,tex);
-                if (loaded[i].simplified) applyTextureToMesh(loaded[i].full,tex);
+                MeshTexture modelTex=tex;
+                modelTex.flipY = textureNeedsFlipV(loaded[i].path);
+                applyTextureToMesh(loaded[i].display,modelTex);
+                if (loaded[i].simplified) applyTextureToMesh(loaded[i].full,modelTex);
             }
         }
     }

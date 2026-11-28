@@ -496,7 +496,9 @@ static void loadMTLFile(const std::string& path, const std::string& objDir,
             bool absolute=!texPath.empty() && (texPath[0]=='/' || texPath[0]=='\\'
                            || (texPath.size()>1 && texPath[1]==':'));
             MeshTexture tex;
-            if (loadTextureFile(absolute?texPath:(objDir+texPath),false,tex,nullptr)) {
+            // OBJ/Blender 的 UV 原点在左下（v=0 是图片底行，stb 首行是顶行），需翻转 V；
+            // glTF 规范 UV 原点在左上，不翻转。两者不可统一。
+            if (loadTextureFile(absolute?texPath:(objDir+texPath),true,tex,nullptr)) {
                 out.textures.push_back(tex);
                 mats[cur].tex=(int)out.textures.size()-1;
             }
@@ -549,13 +551,14 @@ bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
         }
         else if (kw=="f") {
             ++faceLines;
+            bool hasVT = !vt.empty();   // OBJ 自带 vt 就保留，不依赖 MTL 是否提供贴图
             std::vector<int> vi, ni, ti;
             std::string tok;
             while (is>>tok) {
                 // 支持 v / v/vt / v//vn / v/vt/vn
                 size_t s1=tok.find('/');
                 std::string sv = s1==std::string::npos?tok:tok.substr(0,s1);
-                int v=std::atoi(sv.c_str()), t=0, nnx=0;
+                int v=std::atoi(sv.c_str()), t=-1, nnx=0;   // t=-1 表示该顶点没有 vt 索引
                 if (s1!=std::string::npos) {
                     size_t s2=tok.find('/',s1+1);
                     std::string st=(s2==std::string::npos)?tok.substr(s1+1):tok.substr(s1+1,s2-s1-1);
@@ -565,7 +568,7 @@ bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
                 }
                 auto fix=[](int i,size_t n)->int{ return i>0?i-1:(i<0?(int)n+i:i); };
                 vi.push_back(fix(v,vp.size())); ni.push_back(fix(nnx,vn.size()));
-                ti.push_back(fix(t,vt.size()));
+                ti.push_back(t>=0?fix(t,vt.size()):-1);
             }
             // 三角化（fan）
             for (size_t k=1;k+1<vi.size();++k) {
@@ -586,12 +589,15 @@ bool loadOBJ(const std::string& path, Mesh& out, std::string* err) {
                     Vec3 c=faceCol;
                     if (tri[j]>=0 && tri[j]<(int)hasVC.size() && hasVC[tri[j]]) c=vc[tri[j]];
                     out.col.push_back(c);
-                    if (anyTex) {
+                    // OBJ 自带 vt 时必须保留 UV，即使 MTL 里没有贴图：
+                    // 之后单独拖入贴图会走 applyTextureToMesh，那里仅在 hasUV() 为真时
+                    // 采用模型原始 UV，否则退化成 XZ 平面投影，导致贴图位置完全错乱。
+                    if (hasVT || anyTex) {
                         Vec2 uv(0,0);
                         if (ttr[j]>=0 && ttr[j]<(int)vt.size()) uv=vt[ttr[j]];
                         out.uv.push_back(uv);
-                        out.texId.push_back(faceTex);
                     }
+                    if (anyTex) out.texId.push_back(faceTex);
                 }
                 if (hasN) {
                     for (int j=0;j<3;++j) out.nor.push_back(vn[ntr[j]]);
