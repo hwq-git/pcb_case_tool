@@ -1,5 +1,6 @@
 #include "mesh_io.h"
 #include "mesh_formats.h"
+#include "ext_formats.h"
 
 #include <algorithm>
 #include <cctype>
@@ -21,8 +22,13 @@ bool loadMeshAuto(const std::string& path, Mesh& out, std::string* err) {
     if (ext=="off") return loadOFF(path,out,err);
     if (ext=="gltf") return loadGLTF(path,out,err);
     if (ext=="glb") return loadGLTF(path,out,err);
+    if (ext=="fbx") return loadFBX(path,out,err);
+    if (ext=="dae") return loadDAE(path,out,err);
+    if (ext=="step"||ext=="stp") return loadSTEP(path,out,err);
+    if (ext=="usdz"||ext=="usda") return loadUSDZ(path,out,err);
+    if (ext=="vdb") return loadVDB(path,out,err);
     if (err) *err="不支持的格式: "+(ext.empty()?"(无扩展名)":"."+ext)
-                  +"（支持 STL / OBJ / PLY / OFF / glTF / GLB）";
+                  +"（支持 STL / OBJ / PLY / OFF / glTF / GLB / FBX / DAE / STEP / STP / USDZ / VDB；新格式只读）";
     return false;
 }
 
@@ -39,7 +45,7 @@ bool saveMeshAuto(const std::string& path, const Mesh& m, std::string* err) {
 }
 
 std::vector<std::string> supportedLoadExtensions() {
-    return {"stl","obj","ply","off","glb","gltf"};
+    return {"stl","obj","ply","off","glb","gltf","fbx","dae","step","stp","usdz","vdb"};
 }
 std::vector<std::string> supportedSaveExtensions() {
     return {"stl","obj","ply","off","glb","gltf"};
@@ -52,13 +58,18 @@ static void addFilter(std::string& s, const char* label, const char* pattern) {
 
 std::string loadFilterText() {
     std::string s;
-    addFilter(s,"3D 模型与贴图 (*.stl;*.obj;*.ply;*.off;*.glb;*.gltf;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif)",
-              "*.stl;*.obj;*.ply;*.off;*.glb;*.gltf;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif");
+    addFilter(s,"全部可打开格式 (*.stl;*.obj;*.ply;*.off;*.glb;*.gltf;*.fbx;*.dae;*.step;*.stp;*.usdz;*.vdb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif)",
+              "*.stl;*.obj;*.ply;*.off;*.glb;*.gltf;*.fbx;*.dae;*.step;*.stp;*.usdz;*.vdb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif");
     addFilter(s,"STL 文件 (*.stl)","*.stl");
     addFilter(s,"OBJ 文件 (*.obj)","*.obj");
     addFilter(s,"PLY 文件 (*.ply)","*.ply");
     addFilter(s,"OFF 文件 (*.off)","*.off");
     addFilter(s,"glTF / GLB (*.gltf;*.glb)","*.gltf;*.glb");
+    addFilter(s,"Autodesk FBX (*.fbx)","*.fbx");
+    addFilter(s,"COLLADA (*.dae)","*.dae");
+    addFilter(s,"STEP (*.step;*.stp)","*.step;*.stp");
+    addFilter(s,"USDZ / USDA (*.usdz;*.usda)","*.usdz;*.usda");
+    addFilter(s,"OpenVDB (*.vdb)","*.vdb");
     addFilter(s,"贴图文件 (*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif)","*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif");
     addFilter(s,"所有文件 (*.*)","*.*");
     s.push_back('\0');

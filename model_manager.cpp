@@ -11,14 +11,16 @@ std::string ModelManager::baseName(const std::string& p) {
     return s==std::string::npos?p:p.substr(s+1);
 }
 
-// UV 原点约定：OBJ/Blender 为左下（v=0 是图片底行）需翻转 V；
+// UV 原点约定：OBJ/Blender/COLLADA/USD 为左下（v=0 是图片底行）需翻转 V；
 // glTF 规范为左上（v=0 即图片顶行）不翻转。stb 解码首行是图片顶行。
+// FBX 常见导出同样沿用 DCC 的左下约定，按翻转处理；STEP/VDB 无 UV。
 bool textureNeedsFlipV(const std::string& modelPath) {
     size_t dot=modelPath.find_last_of('.');
     if (dot==std::string::npos) return false;
     std::string e=modelPath.substr(dot+1);
     for (size_t i=0;i<e.size();++i) e[i]=(char)std::tolower((unsigned char)e[i]);
-    return e=="obj";   // gltf/glb 及无 UV 格式（stl/ply/off）不翻转
+    return e=="obj" || e=="dae" || e=="fbx" || e=="usdz" || e=="usda";
+    // gltf/glb 及无 UV 格式（stl/ply/off/step/vdb）不翻转
 }
 
 void ModelManager::clear() {

@@ -8,7 +8,7 @@
 ## 一、快速开始
 
 ```bash
-# 首次编译（已编译过可跳过）；会自动跑一遍 165 项无头回归自检
+# 首次编译（已编译过可跳过）；会自动跑一遍 178 项无头回归自检
 ./build_mingw.sh
 
 # 打开某个示例
@@ -195,7 +195,7 @@ poly_slot      = x1,z1, x2,z2, x3,z3, ...                # 至少 3 个点
 
 ### 多文件查看
 
-把多个 3D 模型一起拖进窗口（或按 **O** 多选打开），支持 STL / OBJ / PLY / OFF / glTF / GLB，模型会沿 X 轴并排摆放：
+把多个 3D 模型一起拖进窗口（或按 **O** 多选打开），支持 STL / OBJ / PLY / OFF / glTF / GLB / FBX / DAE / STEP / STP / USDZ / VDB（后五种只读），模型会沿 X 轴并排摆放：
 
 | 按键 | 作用 |
 |---|---|
@@ -338,6 +338,8 @@ slice_center_xy    = 1       # G-code 中把模型 XY 中心移到 (0,0)
 
 **Q：PLY / OFF / glTF / GLB 都能读些什么？**
 PLY 支持 ASCII 与 binary_little_endian；OFF 支持 OFF/COFF/NOFF；glTF 2.0 支持 `.gltf`（内嵌 base64 或同目录 `.bin`）与 `.glb`，读取 POSITION/NORMAL/COLOR_0、TEXCOORD_0、索引、节点变换与 CPU 蒙皮静止姿态；导出侧六种格式全支持。查看时显示 glTF 基础色贴图（外部图片 / data URI / GLB 内嵌）、OBJ+MTL `map_Kd`；也可把图片和模型一起选中/拖入，图片作为显式贴图。法线贴图、骨骼动画、多场景与 PLY 贴图导出不支持。PLY 导出为 ASCII。`demo_model.*` 是同一模型的四份演示文件，`test_texture.obj/.mtl/.png` 是贴图演示。
+
+新增只读格式（FBX / DAE / STEP / USDZ / VDB）直接用 **O** 或拖放打开即可，和旧格式一样参与并排、切换、简化显示与切片；**不能作为另存为 / 导出目标**。能力边界：FBX 仅 7.x 静态网格（无动画）；DAE 读几何与节点变换；STEP 仅平面 POLY_LOOP/EDGE_LOOP 面片（曲面 B-rep 会跳过）；USDZ 需含 USDA 文本层；VDB 输出体素立方体表面。项目根目录的 `ext_demo.*` 是这五种格式的现成测试文件。
 
 **Q：按 L 后状态栏显示「切片 n/N 层」，但看不到轮廓线？**
 首次切片默认落在中间层，轮廓是贴着模型表面的细线（当前层橙色 / 相邻层蓝色），转个视角看模型侧面腰部更容易发现。按 `,` / `.` 翻层能看到轮廓上下移动。若确实没有，检查底部消息栏有没有「切片层轮廓预览: 开」——没有的话再按一次 L。

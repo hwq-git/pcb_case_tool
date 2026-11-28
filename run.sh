@@ -8,5 +8,6 @@ MESA_GL=/c/msys64/ucrt64/bin/opengl32.dll
 if [ -f "$MESA_GL" ]; then cp -f "$MESA_GL" ./opengl32.dll; fi
 cp -f /c/msys64/ucrt64/bin/glew32.dll . 2>/dev/null || true
 cp -f /c/msys64/ucrt64/bin/glfw3.dll . 2>/dev/null || true
+cp -f /c/msys64/ucrt64/bin/zlib1.dll . 2>/dev/null || true
 
 ./pcb_case.exe "$@"

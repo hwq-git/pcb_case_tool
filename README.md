@@ -1,7 +1,7 @@
 # PCB Case Tool
 
 一个轻量级 3D 工具：**查看 3D 文件** + **参数化建模并导出用于 3D 打印**。
-查看/导出支持 **STL / OBJ / PLY / OFF / glTF(.gltf) / GLB** 六种格式；查看时可显示 glTF 与 OBJ+MTL 的**基础色贴图**，也可把图片文件与模型一起打开作为贴图。
+**读取支持 12 种格式**：STL / OBJ / PLY / OFF / glTF(.gltf) / GLB / **FBX / DAE / STEP(STP) / USDZ / VDB**（后五种只读导入）；**导出支持前六种**。查看时可显示 glTF 与 OBJ+MTL 的**基础色贴图**，也可把图片文件与模型一起打开作为贴图。
 内置 5 种形状预设：矩形 PCB 外壳、球体、椭球体、键盘按钮、带开孔平板（笔记本 A/B/C/D 面）。
 
 - 窗口内自带状态栏与消息历史，不开控制台也能看到加载结果、报错和导出结果（按 **H** 看窗口内帮助）。
@@ -17,7 +17,7 @@
 ## 快速开始
 
 ```bash
-# 编译（会自动跑一遍 165 项无头回归自检）
+# 编译（会自动跑一遍 178 项无头回归自检）
 ./build_mingw.sh
 
 # 运行（llvmpipe 软件渲染，必须走这个脚本）
@@ -174,9 +174,15 @@ grid_color    = #3F3F52      # 地面网格
 | OFF | OFF / COFF / NOFF | OFF / COFF | COFF 保留颜色 |
 | glTF 2.0 | `.gltf`（data URI 或同目录 `.bin`） | 内嵌 base64 buffer | 读 POSITION/NORMAL/COLOR_0/索引、节点 matrix/TRS |
 | GLB | glTF 2.0 二进制容器 | 完整 GLB 容器 | 同上，文件更小 |
+| FBX | 7.x 二进制 + ASCII 静态网格 | — | 读 Geometry / 多边形 / UV / 顶点色 / 简单 Model 变换；不支持 6.x、骨骼动画 |
+| DAE | COLLADA 1.4/1.5 三角形 / 多边形 | — | 读 source / accessor / 节点变换 / `map_Kd` 颜色与贴图 |
+| STEP / STP | AP203/214 平面 B-rep 子集 | — | 读 POLY_LOOP / EDGE_LOOP 面片；曲面 B-rep、NURBS 不支持 |
+| USDZ | ZIP 内的 USDA 文本层；裸 `.usda` 也可 | — | 读 Mesh points / faceVertexIndices / UV / 变换；USDC 二进制层不支持 |
+| VDB | OpenVDB 二进制 FloatGrid | — | 体素表面按立方体输出（跳过内部面）；不做 marching cubes，blosc 不支持 |
 
 `demo_model.ply/.off/.glb/.gltf` 是同一钻石模型的四份演示文件，可直接拖放或用 `python gui_capture.py gui_shots_new formats` 实拍。
-glTF 读取是实用子集：只处理三角形列表（mode=4），显示基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景选择。
+`ext_demo.fbx/.dae/.step/.usdz/.vdb` 是五种新格式的回归夹具（同一 1×1 平面或一小段体素），可用 `python gui_capture.py gui_shots_ext user_texture` + `PCB_CAPTURE_FILES` 复现实拍。
+glTF 读取是实用子集：只处理三角形列表（mode=4），显示基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景选择。新增的五种格式均为**只读**，能力边界见上表，不支持的子集会给出明确中文报错而不是静默丢面。
 
 ## 预览
 
@@ -189,14 +195,14 @@ glTF 读取是实用子集：只处理三角形列表（mode=4），显示基础
 - **轮廓条带化开孔**：把每个开孔轮廓按顶点 u 坐标切成竖条，条内孔上下边界是直线段，据此生成带斜面的六面体墙段。圆孔得到的是多边形棱柱孔壁（不是阶梯），全程零外部几何依赖。
 - **窗口内 HUD**：Windows GDI 画中文文字到 32bpp DIB，整块上传为 OpenGL 纹理，用屏幕空间 quad 叠加；不引入字体文件或 UI 库。
 - **分件生成**：`buildCaseParts()` 分别产出底盒与顶盖，整体导出就是二者合并。
-- **分层**：`main.cpp` 只留渲染循环与交互；加载/导出分派在 `mesh_io.cpp`，新格式在 `ply_off_io.cpp` / `gltf_io.cpp`，模型列表、简化、排布、导出网格收集在 `model_manager.cpp`，全部无头可测。
+- **分层**：`main.cpp` 只留渲染循环与交互；加载/导出分派在 `mesh_io.cpp`，新格式在 `ply_off_io.cpp` / `gltf_io.cpp` / `ext_common.cpp` + `fbx_io.cpp` / `dae_io.cpp` / `step_io.cpp` / `usdz_io.cpp` / `vdb_io.cpp`，模型列表、简化、排布、导出网格收集在 `model_manager.cpp`，全部无头可测。
 - **索引网格**：统一的顶点/法线/可选颜色 + 三角形索引；STL、OBJ、PLY、OFF、glTF/GLB 各自解析后归一到同一结构。颜色作为 location=2 的顶点属性进入同一个 Blinn-Phong 着色器。
 - **大模型自动简化**：超 4 万面用顶点聚类简化**仅用于显示**；导出导入模型时写回的是未简化的原始网格。
 
 ## 回归自检与实拍
 
 ```bash
-./build/selftest.exe              # 165 项：配置、绕序、开孔、6 格式回读、颜色、切片、蒙皮、贴图
+./build/selftest.exe              # 178 项：配置、绕序、开孔、6 格式回读、5 新格式加载、颜色、切片、蒙皮、贴图
 python gui_capture.py gui_shots   # 启动窗口、模拟按键/多文件拖放/另存为，逐场景截 PNG
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板开关 + 四种新格式并排加载
 ```
@@ -214,13 +220,21 @@ python gui_capture.py gui_shots_new imgui formats  # ImGui 面板开关 + 四种
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅。
 - **GUI 参数面板已可选提供**（按 I），改 ini + F5 仍是默认、始终可用的工作流；面板不会写回 ini。
 - glTF 读取是实用子集：只显示基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）。
+- 新格式只进不出：FBX 不含骨骼 / 动画 / NURBS；DAE 不含完整材质与控制器；STEP 只取平面面片环，曲面 B-rep 会被跳过；USDZ 只认 USDA 文本层；VDB 是体素立方体表面而非等值面。五者均不能作为另存为格式。
 
 ## 文件结构
 
 ```
 main.cpp              渲染循环、轨道相机、交互与快捷键（加载/导出已拆出）
-mesh_io.h/cpp         6 种格式的统一加载/导出分派、文件对话框过滤器
+mesh_io.h/cpp         12 种读取 / 6 种写出的统一分派、文件对话框过滤器
 mesh_formats.h        PLY / OFF / glTF / GLB 接口声明
+ext_formats.h         FBX / DAE / STEP / USDZ / VDB 只读接口声明
+ext_common.cpp        zlib 解压、ZIP 读取、轻量 XML 解析、多边形三角化
+fbx_io.cpp            FBX 7.x 二进制 / ASCII 静态网格（含 zlib 压缩数组）
+dae_io.cpp            COLLADA source / accessor / primitive / 节点变换
+step_io.cpp           STEP 实体扫描、POLY_LOOP / EDGE_LOOP 面片三角化
+usdz_io.cpp           USDZ ZIP 解包 + USDA 文本层 Mesh 解析
+vdb_io.cpp            OpenVDB 头 / grid index / leaf 体素表面提取
 ply_off_io.cpp        PLY（ASCII + 二进制）/ OFF（COFF/NOFF）读写
 gltf_io.cpp           glTF 2.0 极简 JSON 解析、GLB 容器、base64 buffer、COLOR_0
 model_manager.h/cpp   模型列表、简化显示/原始导出、并排、切换、导出网格收集
@@ -234,7 +248,7 @@ third_party/stb/      vendored stb_image v2.34（public domain）
 case_builder.h/cpp    配置解析、轮廓开孔、五种形状、分件生成
 slicer.h/cpp          3D 切片引擎：三角-平面求交、轮廓缝合、外壳偏移、填充、G-code/SVG/DXF
 math3d.h              Vec3 / Mat4（复用自黑洞项目）
-selftest.cpp          165 项无头回归自检（纳入构建，含切片/蒙皮/贴图专项）
+selftest.cpp          178 项无头回归自检（纳入构建，含切片/蒙皮/贴图/新格式专项）
 gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL）
 demo_model.*          同一模型的 PLY / OFF / glTF / GLB 四份演示文件
 config*.ini           默认配置与各种示例

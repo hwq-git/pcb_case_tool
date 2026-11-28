@@ -450,8 +450,8 @@ int main() {
         Mesh bad;
         ok(!loadMeshAuto("selftest_unknown.7z",bad,&badErr)
            && badErr.find("不支持的格式")!=std::string::npos, "未知扩展名导入被正确拒绝");
-        ok(supportedLoadExtensions().size()==6 && supportedSaveExtensions().size()==6,
-           "统一入口声明 6 种读写格式");
+        ok(supportedLoadExtensions().size()==12 && supportedSaveExtensions().size()==6,
+           "统一入口声明 12 种读取 / 6 种写出格式（新格式只读）");
     }
     {
         std::string err;
@@ -705,6 +705,36 @@ int main() {
         ok(repGLB.loaded==1 && mmGLB.displayMesh().textures.size()==1
            && mmGLB.displayMesh().textures[0].flipY==false,
            "GLB + 独立图片时 V 不翻转（glTF UV 原点左上）");
+    }
+
+    // ---- 新增只读格式：FBX / DAE / STEP / USDZ / VDB ----
+    {
+        std::vector<std::string> loadExts=supportedLoadExtensions();
+        const char* required[]={"fbx","dae","step","stp","usdz","vdb"};
+        bool allListed=true;
+        for (size_t i=0;i<sizeof(required)/sizeof(required[0]);++i)
+            if (std::find(loadExts.begin(),loadExts.end(),required[i])==loadExts.end()) allListed=false;
+        ok(allListed, "打开格式列表包含 FBX/DAE/STEP/STP/USDZ/VDB");
+
+        const char* files[]={"ext_demo.fbx","ext_demo.dae","ext_demo.step","ext_demo.usdz","ext_demo.vdb"};
+        for (size_t i=0;i<sizeof(files)/sizeof(files[0]);++i) {
+            Mesh m; std::string err;
+            bool good=loadMeshAuto(files[i],m,&err);
+            ok(good && m.triCount()>0 && m.idx.size()==m.triCount()*3,
+               std::string("加载 ")+files[i]+" 得到三角形网格（"
+               +(good?std::to_string(m.triCount()):std::string("0"))+" 面）");
+            if (good) {
+                Vec3 lo,hi; meshBounds(m,lo,hi);
+                ok(hi.x-lo.x>0.0f && hi.y-lo.y>=0.0f && hi.z-lo.z>0.0f
+                   && m.nor.size()==m.pos.size(),
+                   std::string(files[i])+" 包围盒与法线数组有效");
+            } else if (!err.empty()) std::printf("    错误: %s\n",err.c_str());
+        }
+        Mesh dae; std::string de;
+        ok(loadMeshAuto("ext_demo.dae",dae,&de) && dae.uv.size()==dae.pos.size(),
+           "DAE 的 TEXCOORD 通道逐顶点保留");
+        Mesh badVdb; std::string be;
+        ok(!loadMeshAuto("test_model.obj.badvdb",badVdb,&be), "未知扩展名仍被拒绝");
     }
 
     std::printf("\n===== 结果: %d 通过 / %d 失败 =====\n", gPass, gFail);

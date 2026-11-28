@@ -7,6 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 find_package(OpenGL REQUIRED)
 find_package(GLEW REQUIRED)
 find_package(glfw3 3.3 REQUIRED)
+find_package(ZLIB REQUIRED)
 
 # 核心层：网格与几何、格式 IO、模型管理，均不依赖图形库
 set(CORE_SOURCES
@@ -15,6 +16,12 @@ set(CORE_SOURCES
     ply_off_io.cpp
     gltf_io.cpp
     texture_io.cpp
+    ext_common.cpp
+    fbx_io.cpp
+    dae_io.cpp
+    step_io.cpp
+    usdz_io.cpp
+    vdb_io.cpp
     case_builder.cpp
     model_manager.cpp
     slicer.cpp
@@ -28,7 +35,7 @@ add_executable(pcb_case
     ${CORE_SOURCES}
 )
 target_include_directories(pcb_case PRIVATE ${OPENGL_INCLUDE_DIRS})
-target_link_libraries(pcb_case PRIVATE glfw GLEW::GLEW ${OPENGL_LIBRARIES})
+target_link_libraries(pcb_case PRIVATE glfw GLEW::GLEW ${OPENGL_LIBRARIES} ZLIB::ZLIB)
 
 # ImGui 可选：vendored 官方 v1.90.9 源码，默认开启；关闭时 ini + 快捷键方案照常工作
 option(PCB_ENABLE_IMGUI "Enable vendored ImGui parameter panel" ON)
@@ -57,6 +64,8 @@ add_executable(selftest
     selftest.cpp
     ${CORE_SOURCES}
 )
+
+target_link_libraries(selftest PRIVATE ZLIB::ZLIB)
 
 if(WIN32)
     # HUD 用 GDI 生成文字纹理；文件对话框用公共对话框

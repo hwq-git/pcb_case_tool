@@ -6,7 +6,7 @@
 // 操作:
 //   左键拖拽 旋转 / 右键拖拽 平移 / 滚轮 缩放
 //   F5       重载配置并重建外壳（回到建模模式）
-//   O        打开 STL/OBJ/PLY/OFF/glTF/GLB 与贴图图片（可多选）；也可拖放多个文件到窗口
+//   O        打开 STL/OBJ/PLY/OFF/glTF/GLB/FBX/DAE/STEP/USDZ/VDB 与贴图图片（可多选）；也可拖放多个文件到窗口
 //   [ ]      多文件查看时切换上一个 / 下一个；A 显示全部
 //   S / E    快速导出 STL / OBJ（查看模式导出未简化的导入模型）
 //   Shift+S / Shift+E  分件导出底盒 + 顶盖
@@ -560,7 +560,7 @@ static void help() {
         "\n===== PCB Case Tool =====\n"
         " 左键拖拽 旋转 / 右键拖拽 平移 / 滚轮 缩放\n"
         " F5       重载配置并重建外壳\n"
-        " O        打开 STL/OBJ/PLY/OFF/glTF/GLB 与贴图图片（可多选）\n"
+        " O        打开 STL/OBJ/PLY/OFF/glTF/GLB/FBX/DAE/STEP/USDZ/VDB 与贴图图片（可多选）\n"
         " 拖放     打开一个或多个 3D 模型（可搭配图片作贴图）\n"
         " [ ]      切换上一个/下一个模型    A 显示全部\n"
         " S / E    快速导出 STL / OBJ\n"

@@ -1,7 +1,27 @@
 # 变更说明（2026-11-28）
 
-> 六轮变更按时间倒序记录：OBJ 贴图位置修复 → 贴图颜色 / UV 修复 → 3D 文件贴图支持 → glTF/GLB 蒙皮修复 → `dev/3d-slicing`（3D 打印切片）→ `dev/next-stage`（可选 ImGui + 六格式）。
+> 七轮变更按时间倒序记录：新增五种只读格式 → OBJ 贴图位置修复 → 贴图颜色 / UV 修复 → 3D 文件贴图支持 → glTF/GLB 蒙皮修复 → `dev/3d-slicing`（3D 打印切片）→ `dev/next-stage`（可选 ImGui + 六格式）。
 > **配套文档**：[`README.md`](README.md) 用法、[`TUTORIAL.md`](TUTORIAL.md) 教程、[`PROJECT_STATUS.md`](PROJECT_STATUS.md) 完整状态与全量踩坑表、[`HANDOVER.md`](HANDOVER.md) 接手入口
+
+---
+
+## 本轮：新增 FBX / DAE / STEP / USDZ / VDB 只读支持（2026-11-28）
+
+读取格式从 6 种扩到 **12 种**，导出仍为原 6 种；自检 **165 → 178** 项。
+
+| 变更 | 文件 |
+|---|---|
+| 公共底座：zlib 解压（FBX 压缩数组 / ZIP / VDB）、ZIP 中央目录读取、轻量 XML 解析、多边形耳切三角化 | `ext_common.h/cpp`、`CMakeLists.txt`（链接 ZLIB） |
+| FBX 7.x 二进制 + ASCII 静态网格：Vertices / PolygonVertexIndex、LayerElement UV/Normal/Color、Model 变换与 Connections | `fbx_io.cpp` |
+| COLLADA 1.4/1.5：source/accessor、triangles/polylist/polygons、节点 matrix/TRS、diffuse 颜色与贴图 | `dae_io.cpp` |
+| STEP AP203/214 平面面片：实体扫描、POLY_LOOP / EDGE_LOOP 顶点环、耳切三角化、简单颜色 | `step_io.cpp` |
+| USDZ：ZIP 解包 + USDA 文本层 Mesh（points / faceVertexIndices / UV / xformOp）；裸 `.usda` 同路径；USDC 明确报错 | `usdz_io.cpp` |
+| OpenVDB 二进制 FloatGrid：头 / grid index / leaf mask + 值解压，输出体素外表面（跳过内部面） | `vdb_io.cpp` |
+| 统一分派、文件对话框过滤器、帮助文本、独立贴图 flipV 按 DAE/FBX/USD 约定处理 | `mesh_io.cpp`、`model_manager.cpp`、`main.cpp` |
+| 五份回归夹具 + 13 项专项断言（格式列表、五格式加载、包围盒/法线、DAE UV、未知扩展名） | `ext_demo.*`、`selftest.cpp` |
+
+**验证**：主构建与 `-DPCB_ENABLE_IMGUI=OFF` 降级构建均 **178 / 178**；GUI 实拍 `gui_shots_ext/shot_user_texture.png`（五模型并排）与 `single_*.png`（逐格式）。
+**限制**：新格式只进不出；FBX 不含 6.x / 骨骼动画，STEP 不含曲面 B-rep，USDZ 不含 USDC，VDB 不做等值面且不支持 blosc。
 
 ---
 
