@@ -3,7 +3,7 @@
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
 > **新分支入口**：`HANDOVER.md`（`dev/3d-slicing` 分支，从 `dev/next-stage`/`f1ef23f` 切出）。本文保留完整历史与细节。
 > **更新时间**：2026-11-28（新增 FBX / DAE / STEP / USDZ / VDB 五种只读导入格式，读取格式 6→12，自检 165→178 项）
-> **Git 状态**：`dev/3d-slicing` 分支，本轮新增格式待提交；HEAD `45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
+> **Git 状态**：`dev/3d-slicing` 分支，HEAD `2710a8e`（新增五种格式 165→178 项），工作区干净；历史修复 `45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
@@ -353,6 +353,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `a484861` | 打开 3D 文件时显示贴图：glTF 基础色贴图 / OBJ+MTL `map_Kd` / 独立图片，vendored stb_image + GPU 分组绘制 + 12 项专项自检（157 项） |
 | `557dde4` | 贴图颜色 / UV 修复：sRGB 上传、glTF 去掉多余 V 翻转、保留简化后的逐顶点 UV、URI 百分号解码（158 项） |
 | `45cac05` | OBJ 贴图位置修复：缺 MTL 仍保留 vt 原始 UV、OBJ 的 V 方向独立处理（MTL + 独立贴图）、7 项专项自检（165 项） |
+| `2710a8e` | 新增 FBX / DAE / STEP / USDZ / VDB 五种只读导入格式 + 公共底座（zlib/ZIP/XML/耳切）+ 13 项专项自检（178 项） |
 
 ---
 
