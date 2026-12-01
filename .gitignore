@@ -1,5 +1,6 @@
 build/
 build_*/
+release/
 *.exe
 *.dll
 case_output.stl

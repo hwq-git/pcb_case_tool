@@ -1,9 +1,9 @@
 # PCB Case Tool — 项目状态与交接
 
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
-> **新分支入口**：`HANDOVER.md`（`dev/3d-slicing` 分支，从 `dev/next-stage`/`f1ef23f` 切出）。本文保留完整历史与细节。
-> **更新时间**：2026-12-01（修复 STEP 孔壁锥化；参考 assimp/tinygltf/IfcOpenShell 审计各格式，自检 178→192 项）
-> **Git 状态**：`main` 分支，HEAD `b8b5651`（圆柱孔壁网格修复，191→192 项）；历史修复 `5984a3c`（STEP B-rep 曲面与内孔修复，178→182 项）、`1bc6379`（新格式同步）、`45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
+> **接手入口**：`HANDOVER.md`（`main` 分支，已推送 GitHub）。本文保留完整历史与细节。
+> **更新时间**：2026-12-01（修复 STEP 孔壁锥化；参考 assimp/tinygltf/IfcOpenShell 审计各格式；192 项自检；Release v1.0.0 双版本）
+> **Git 状态**：`main` 分支，HEAD `b7dddc5`（在 `b8b5651` 圆柱孔壁修复后追加文档同步，**已推送 origin/main**）；Release `v1.0.0`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.0 （GPU / Software 两个 zip）；历史修复 `5984a3c`（STEP B-rep 曲面与内孔修复，178→182 项）、`1bc6379`（新格式同步）、`45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
@@ -292,6 +292,16 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 **修复**：`step_io.cpp` 对 `CYLINDRICAL_SURFACE` 且单环、u 跨度约 2π 的面，直接用参数域矩形网格（`nu≈70`、`nv≈6`）生成三角形并按 `ADVANCED_FACE` 朝向翻转绕序；不再依赖 UV 耳切。孔壁三角形从 3 增至 980，体积从 54.8 mm³ 回到合理的 46.0 mm³。
 
 **验证**：新增“圆柱孔壁实际生成足够三角形”断言；`./build_mingw.sh` 与 `-DPCB_ENABLE_IMGUI=OFF` 均 **192 / 192**；实拍 `gui_shots_step/shot_user_texture.png`（斜视）与 `shot_step_front.png`（正视）均可见完整孔壁，无锥面汇聚。
+
+### 3.18 交接文档与 GitHub Release v1.0.0（2026-12-01）
+
+- `HANDOVER.md` 已重写为 `main` 分支接手入口：项目定位、功能快照、Git/Release 状态、一键复现、验证、已知限制、下一步建议、关键文件索引。
+- `main` 已推送：`1bc6379..b7dddc5` → `origin/main`。
+- Release **v1.0.0**：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.0
+  - `pcb_case_tool_gpu_v1.0.0.zip`：硬件加速版，不含 Mesa `opengl32.dll`，用系统 OpenGL 3.3 Core。
+  - `pcb_case_tool_software_v1.0.0.zip`：软件渲染版，附带 Mesa `opengl32.dll` + `GALLIUM_DRIVER=llvmpipe`。
+  - 两包均含 exe、三个运行时 DLL、`config.ini`、演示模型、M3 STEP 夹具、`run.sh` / `.bat` 与 `README.txt`。
+- `release/` 已加入 `.gitignore`；打包通过本地 Python zipfile + GitHub REST API 上传（本机无 `gh` CLI）。
 
 ---
 

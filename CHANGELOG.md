@@ -5,6 +5,14 @@
 
 ---
 
+## 本轮：交接文档与 Release v1.0.0（2026-12-01）
+
+- 重写 `HANDOVER.md` 为 `main` 分支接手入口；`PROJECT_STATUS.md` 同步 Git/Release 状态。
+- `main` 推送至 `b7dddc5`；创建 Release **v1.0.0**，附 `pcb_case_tool_gpu_v1.0.0.zip` 与 `pcb_case_tool_software_v1.0.0.zip`。
+- `release/` 加入 `.gitignore`，打包产物不入库。
+
+---
+
 ## 本轮：圆柱孔壁网格补齐（2026-12-01）
 
 **现象**：上一轮正视图不再是锥形，但孔内仍无壁；圆柱面仅剩 3 个退化三角形。IfcOpenShell 的 IFC/STEP 几何由 OpenCascade C++ 网格器生成，本项目借鉴其“按面独立网格化”思路。
