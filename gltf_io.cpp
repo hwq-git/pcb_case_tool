@@ -197,10 +197,7 @@ static bool accessorNormalized(const JV& root, int idx, bool def=false) {
     const JV& v=accessors.arr[idx].get("normalized");
     return v.type==JV::Bool?v.b:def;
 }
-static bool accessorInfo(const JV& root, int idx, AccessorInfo& ai, std::string* err) {
-    const JV& accessors=root.get("accessors");
-    if (idx<0 || (size_t)idx>=accessors.arr.size()) return false;
-    const JV& a=accessors.arr[idx];
+static bool accessorInfoFrom(const JV& root, const JV& a, AccessorInfo& ai, std::string* err) {
     int bv=a.get("bufferView").asInt(-1);
     const JV& views=root.get("bufferViews");
     if (bv<0 || (size_t)bv>=views.arr.size()) return false;
@@ -216,90 +213,114 @@ static bool accessorInfo(const JV& root, int idx, AccessorInfo& ai, std::string*
     if (!ai.count) { if(err) *err="glTF accessor count 为 0"; return false; }
     return true;
 }
-static bool readVec3Accessor(const JV& root, const std::vector<unsigned char>& bin,
-                             int idx, std::vector<Vec3>& out, bool normalize, std::string* err) {
+static bool accessorInfo(const JV& root, int idx, AccessorInfo& ai, std::string* err) {
+    const JV& accessors=root.get("accessors");
+    if (idx<0 || (size_t)idx>=accessors.arr.size()) return false;
+    return accessorInfoFrom(root, accessors.arr[idx], ai, err);
+}
+// 读取 accessor 的所有分量；按 glTF 规范应用 sparse 覆盖（tinygltf 也做这一步）。
+static bool readComponents(const JV& root, const std::vector<unsigned char>& bin,
+                           const JV& a, bool normalize, std::vector<float>& out,
+                           std::string* err) {
     AccessorInfo ai;
-    if (!accessorInfo(root,idx,ai,err)) return false;
-    if (ai.base+ai.stride*(ai.count-1)+ai.comp*(ai.ncomp-1)+ai.comp>bin.size()) {
+    if (!accessorInfoFrom(root, a, ai, err)) return false;
+    if (ai.base + ai.stride*(ai.count-1) + ai.comp*ai.ncomp > bin.size()) {
         if(err) *err="glTF 顶点数据越界";
         return false;
     }
-    int ct=root.get("accessors").arr[idx].get("componentType").asInt(5126);
-    out.resize(ai.count);
+    int ct=a.get("componentType").asInt(5126);
+    out.assign(ai.count*ai.ncomp,0.0f);
     for (size_t i=0;i<ai.count;++i) {
         const unsigned char* p=bin.data()+ai.base+i*ai.stride;
-        out[i]=Vec3(compFloat(p,ct,normalize),
-                    compFloat(p+ai.comp,ct,normalize),
-                    compFloat(p+2*ai.comp,ct,normalize));
+        for (size_t c=0;c<ai.ncomp;++c)
+            out[i*ai.ncomp+c]=compFloat(p+c*ai.comp,ct,normalize);
     }
+    const JV& sp=a.get("sparse");
+    if (sp.type!=JV::Obj) return true;
+    size_t sc=(size_t)std::max(0,sp.get("count").asInt(0));
+    if (!sc) return true;
+    const JV& si=sp.get("indices");
+    const JV& sv=sp.get("values");
+    JV idxDesc=si, valDesc=sv;
+    idxDesc.obj["count"]=JV(); idxDesc.obj["count"].type=JV::Num; idxDesc.obj["count"].num=(double)sc;
+    idxDesc.obj["type"]=JV();  idxDesc.obj["type"].type=JV::Str;  idxDesc.obj["type"].str="SCALAR";
+    valDesc.obj["count"]=JV(); valDesc.obj["count"].type=JV::Num; valDesc.obj["count"].num=(double)sc;
+    valDesc.obj["type"]=JV();  valDesc.obj["type"].type=JV::Str;  valDesc.obj["type"].str=a.get("type").asStr();
+    std::vector<float> sidx, sval;
+    if (!readComponents(root,bin,idxDesc,false,sidx,err) ||
+        !readComponents(root,bin,valDesc,normalize,sval,err)) return false;
+    if (sidx.size()<sc || sval.size()<sc*ai.ncomp) {
+        if(err) *err="glTF sparse 数据越界";
+        return false;
+    }
+    for (size_t k=0;k<sc;++k) {
+        size_t dst=(size_t)sidx[k];
+        if (dst>=ai.count) { if(err) *err="glTF sparse 索引越界"; return false; }
+        for (size_t c=0;c<ai.ncomp;++c) out[dst*ai.ncomp+c]=sval[k*ai.ncomp+c];
+    }
+    return true;
+}
+static bool readVec3Accessor(const JV& root, const std::vector<unsigned char>& bin,
+                             int idx, std::vector<Vec3>& out, bool normalize, std::string* err) {
+    const JV& accessors=root.get("accessors");
+    if (idx<0 || (size_t)idx>=accessors.arr.size()) return false;
+    const JV& a=accessors.arr[idx];
+    std::vector<float> f;
+    if (!readComponents(root,bin,a,normalize,f,err)) return false;
+    size_t nc=compCount(a.get("type").asStr());
+    if (nc!=3 && nc!=4) { if(err) *err="glTF 属性必须是 VEC3/VEC4"; return false; }
+    out.resize(f.size()/nc);
+    for (size_t i=0;i<out.size();++i)
+        out[i]=Vec3(f[i*nc],f[i*nc+1],f[i*nc+2]);
     return true;
 }
 static bool readIndexAccessor(const JV& root, const std::vector<unsigned char>& bin,
                               int idx, std::vector<uint32_t>& out, std::string* err) {
-    AccessorInfo ai;
-    if (!accessorInfo(root,idx,ai,err)) return false;
-    if (ai.base+ai.stride*(ai.count-1)+ai.comp>bin.size()) {
-        if(err) *err="glTF 索引数据越界";
-        return false;
-    }
-    int ct=root.get("accessors").arr[idx].get("componentType").asInt(5123);
-    out.resize(ai.count);
-    for (size_t i=0;i<ai.count;++i)
-        out[i]=(uint32_t)compFloat(bin.data()+ai.base+i*ai.stride,ct,false);
+    const JV& accessors=root.get("accessors");
+    if (idx<0 || (size_t)idx>=accessors.arr.size()) return false;
+    std::vector<float> f;
+    if (!readComponents(root,bin,accessors.arr[idx],false,f,err)) return false;
+    out.resize(f.size());
+    for (size_t i=0;i<f.size();++i) out[i]=(uint32_t)f[i];
     return true;
 }
 // 读取 TEXCOORD_n（VEC2），供基础色贴图采样
 static bool readVec2Accessor(const JV& root, const std::vector<unsigned char>& bin,
                              int idx, std::vector<Vec2>& out, bool normalize, std::string* err) {
-    AccessorInfo ai;
-    if (!accessorInfo(root,idx,ai,err)) return false;
-    if (ai.ncomp!=2) { if(err) *err="glTF TEXCOORD 必须是 VEC2"; return false; }
-    if (ai.base+ai.stride*(ai.count-1)+2*ai.comp>bin.size()) {
-        if(err) *err="glTF UV 数据越界";
-        return false;
-    }
-    int ct=root.get("accessors").arr[idx].get("componentType").asInt(5126);
-    out.resize(ai.count);
-    for (size_t i=0;i<ai.count;++i) {
-        const unsigned char* p=bin.data()+ai.base+i*ai.stride;
-        out[i]=Vec2(compFloat(p,ct,normalize),compFloat(p+ai.comp,ct,normalize));
-    }
+    const JV& accessors=root.get("accessors");
+    if (idx<0 || (size_t)idx>=accessors.arr.size()) return false;
+    const JV& a=accessors.arr[idx];
+    if (a.get("type").asStr()!="VEC2") { if(err) *err="glTF TEXCOORD 必须是 VEC2"; return false; }
+    std::vector<float> f;
+    if (!readComponents(root,bin,a,normalize,f,err)) return false;
+    out.resize(f.size()/2);
+    for (size_t i=0;i<out.size();++i) out[i]=Vec2(f[i*2],f[i*2+1]);
     return true;
 }
 // 读取 VEC4 属性（JOINTS_0 / WEIGHTS_0），输出按 4 个分量展平
 static bool readVec4Accessor(const JV& root, const std::vector<unsigned char>& bin,
                              int idx, std::vector<float>& out, bool normalize, std::string* err) {
-    AccessorInfo ai;
-    if (!accessorInfo(root,idx,ai,err)) return false;
-    if (ai.ncomp!=4) { if(err) *err="glTF JOINTS_0/WEIGHTS_0 必须是 VEC4"; return false; }
-    if (ai.base+ai.stride*(ai.count-1)+4*ai.comp>bin.size()) {
-        if(err) *err="glTF 蒙皮属性数据越界";
-        return false;
-    }
-    int ct=root.get("accessors").arr[idx].get("componentType").asInt(5126);
-    out.resize(ai.count*4);
-    for (size_t i=0;i<ai.count;++i) {
-        const unsigned char* p=bin.data()+ai.base+i*ai.stride;
-        for (int c=0;c<4;++c) out[i*4+c]=compFloat(p+c*ai.comp,ct,normalize);
-    }
+    const JV& accessors=root.get("accessors");
+    if (idx<0 || (size_t)idx>=accessors.arr.size()) return false;
+    const JV& a=accessors.arr[idx];
+    if (a.get("type").asStr()!="VEC4") { if(err) *err="glTF JOINTS_0/WEIGHTS_0 必须是 VEC4"; return false; }
+    std::vector<float> f;
+    if (!readComponents(root,bin,a,normalize,f,err)) return false;
+    out = f;
     return true;
 }
 // glTF MAT4 是列主序 16 个 float，与 Mat4::m 布局一致
 static bool readMat4Accessor(const JV& root, const std::vector<unsigned char>& bin,
                              int idx, std::vector<Mat4>& out, std::string* err) {
-    AccessorInfo ai;
-    if (!accessorInfo(root,idx,ai,err)) return false;
-    if (ai.ncomp!=16) { if(err) *err="glTF inverseBindMatrices 必须是 MAT4"; return false; }
-    if (ai.base+ai.stride*(ai.count-1)+16*ai.comp>bin.size()) {
-        if(err) *err="glTF inverseBindMatrices 数据越界";
-        return false;
-    }
-    int ct=root.get("accessors").arr[idx].get("componentType").asInt(5126);
-    out.resize(ai.count);
-    for (size_t i=0;i<ai.count;++i) {
-        const unsigned char* p=bin.data()+ai.base+i*ai.stride;
-        for (int k=0;k<16;++k) out[i].m[k]=compFloat(p+k*ai.comp,ct,false);
-    }
+    const JV& accessors=root.get("accessors");
+    if (idx<0 || (size_t)idx>=accessors.arr.size()) return false;
+    const JV& a=accessors.arr[idx];
+    if (a.get("type").asStr()!="MAT4") { if(err) *err="glTF inverseBindMatrices 必须是 MAT4"; return false; }
+    std::vector<float> f;
+    if (!readComponents(root,bin,a,false,f,err)) return false;
+    out.resize(f.size()/16);
+    for (size_t i=0;i<out.size();++i)
+        for (int k=0;k<16;++k) out[i].m[k]=f[i*16+k];
     return true;
 }
 
@@ -483,7 +504,7 @@ static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>&
     for (size_t pi=0;pi<prims.arr.size();++pi) {
         const JV& prim=prims.arr[pi];
         int mode=prim.get("mode").asInt(4);
-        if (mode!=4) continue;                     // 只处理三角形列表
+        if (mode!=4 && mode!=5 && mode!=6) continue;  // TRIANGLES / STRIP / FAN
         int posIdx=prim.get("attributes").get("POSITION").asInt(-1);
         std::vector<Vec3> pos,nor,col;
         std::vector<uint32_t> ids;
@@ -501,6 +522,20 @@ static void loadMeshPrimitives(const JV& root, const std::vector<unsigned char>&
         } else {
             ids.resize(pos.size());
             for (size_t k=0;k<ids.size();++k) ids[k]=(uint32_t)k;
+        }
+        // tinygltf 也支持的两种三角形拓扑：STRIP 交替绕序，FAN 固定首点
+        if (mode==5 || mode==6) {
+            std::vector<uint32_t> tri;
+            tri.reserve(ids.size()>2 ? (ids.size()-2)*3 : 0);
+            for (size_t k=2;k<ids.size();++k) {
+                if (mode==5) {
+                    if (k%2) { tri.push_back(ids[k-1]); tri.push_back(ids[k-2]); tri.push_back(ids[k]); }
+                    else     { tri.push_back(ids[k-2]); tri.push_back(ids[k-1]); tri.push_back(ids[k]); }
+                } else {
+                    tri.push_back(ids[0]); tri.push_back(ids[k-1]); tri.push_back(ids[k]);
+                }
+            }
+            ids.swap(tri);
         }
         // 材质基础色：有贴图时作为调制色，无贴图时作为整片颜色。
         int matIdx=prim.get("material").asInt(-1);

@@ -75,6 +75,39 @@ static std::string makeTexturedGLTF() {
     return o.str();
 }
 
+// 带 sparse accessor 的 glTF：position[2] 由 sparse 覆盖为 (0,0,1)，
+// primitive 用 TRIANGLE_STRIP（mode=5），验证 tinygltf 兼容的两个特性。
+static std::string makeSparseStripGLTF() {
+    const float pos[9]={0,0,0, 1,0,0, 0,0,0};
+    const unsigned short idx[3]={0,1,2};
+    const unsigned int sparseIdx[1]={2};
+    const float sparseVal[3]={0,0,1};
+    std::string buf;
+    appendFloats(buf,pos,9);                 // 0..35
+    buf.append((const char*)idx,sizeof(idx));// 36..41
+    buf.append((const char*)sparseIdx,4);    // 42..45
+    appendFloats(buf,sparseVal,3);           // 46..57
+    std::ostringstream o;
+    o << "{\"asset\":{\"version\":\"2.0\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],"
+      << "\"nodes\":[{\"mesh\":0}],\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},"
+      << "\"indices\":1,\"mode\":5}]}],"
+      << "\"buffers\":[{\"byteLength\":" << buf.size()
+      << ",\"uri\":\"data:application/octet-stream;base64,"
+      << texB64((const unsigned char*)buf.data(),buf.size()) << "\"}],"
+      << "\"bufferViews\":["
+      << "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+      << "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6},"
+      << "{\"buffer\":0,\"byteOffset\":42,\"byteLength\":4},"
+      << "{\"buffer\":0,\"byteOffset\":46,\"byteLength\":12}],"
+      << "\"accessors\":["
+      << "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\","
+      << "\"min\":[0,0,0],\"max\":[1,0,0],"
+      << "\"sparse\":{\"count\":1,\"indices\":{\"bufferView\":2,\"componentType\":5125},"
+      << "\"values\":{\"bufferView\":3,\"byteOffset\":0}}},"
+      << "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}]}";
+    return o.str();
+}
+
 // 删临时文件也要走宽字符：CRT 的 std::remove 按 GBK 解释 UTF-8 路径，
 // 删不掉 saveMeshFile 用宽字符创建的中文文件（会留下 selftest_中文.obj）
 static void removeFile(const std::string& p) {
@@ -770,7 +803,101 @@ int main() {
             std::printf("    体积 %.3f mm^3，最小轴心距 %.3f mm\n", vol, minRadius);
             ok(vol > 20.0 && vol < 60.0, "STEP 螺母体积合理且三角面法线朝外");
             ok(minRadius > 1.40f && minRadius < 1.51f, "STEP 中心 M3 通孔保留（半径 1.5，没有被填实）");
+            float minCentroidR = 1e9f;
+            for (size_t i = 0; i < nut.idx.size(); i += 3) {
+                Vec3 a=nut.pos[nut.idx[i]], b=nut.pos[nut.idx[i+1]], c=nut.pos[nut.idx[i+2]];
+                Vec3 mid=(a+b+c)*(1.0f/3.0f);
+                minCentroidR = std::min(minCentroidR, std::sqrt(mid.x*mid.x + mid.y*mid.y));
+            }
+            ok(minCentroidR > 1.45f, "STEP 孔壁没有退化成指向轴心的锥形扇面");
         }
+    }
+
+    // ---- 参考 tinygltf / assimp 补齐的格式细节：sparse 访问器、三角形带、DAE 单位/上轴 ----
+    {
+        const char* path="selftest_sparse_strip.gltf";
+        std::ofstream gf(saveMeshFile(path,std::ios::binary));
+        std::string gj=makeSparseStripGLTF();
+        gf.write(gj.data(),(std::streamsize)gj.size());
+        gf.close();
+        Mesh gm; std::string ge;
+        bool okGLTF=loadMeshAuto(path,gm,&ge);
+        ok(okGLTF && gm.triCount()==1, "glTF sparse accessor + TRIANGLE_STRIP 正常加载为 1 面");
+        if (okGLTF) {
+            Vec3 lo,hi; meshBounds(gm,lo,hi);
+            ok(std::fabs(hi.z-1.0f)<0.02f, "glTF sparse 覆盖顶点生效（z 从 0 被改为 1）");
+        }
+        removeFile(path);
+
+        const char* daePath="selftest_unit_axis.dae";
+        std::ofstream df(saveMeshFile(daePath,std::ios::binary));
+        df << "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+           << "<COLLADA xmlns=\"http://www.collada.org/2005/11/COLLADASchema\" version=\"1.4.1\">\n"
+           << "<asset><unit meter=\"2\"/><up_axis>Z_UP</up_axis></asset>\n"
+           << "<library_geometries><geometry id=\"quad\" name=\"quad\"><mesh>\n"
+           << "<source id=\"quad-pos\"><float_array id=\"quad-pos-a\" count=\"12\">"
+           << "0 0 0 1 0 0 1 0 1 0 0 1</float_array>"
+           << "<technique_common><accessor source=\"#quad-pos-a\" count=\"4\" stride=\"3\">"
+           << "<param name=\"X\" type=\"float\"/><param name=\"Y\" type=\"float\"/>"
+           << "<param name=\"Z\" type=\"float\"/></accessor></technique_common></source>\n"
+           << "<vertices id=\"quad-v\"><input semantic=\"POSITION\" source=\"#quad-pos\"/></vertices>\n"
+           << "<triangles count=\"2\"><input semantic=\"VERTEX\" source=\"#quad-v\" offset=\"0\"/>"
+           << "<p>0 1 2 0 2 3</p></triangles>\n"
+           << "</mesh></geometry></library_geometries>\n"
+           << "<library_visual_scenes><visual_scene id=\"scene\"><node id=\"node\">"
+           << "<instance_geometry url=\"#quad\"/></node></visual_scene></library_visual_scenes>\n"
+           << "<scene><instance_visual_scene url=\"#scene\"/></scene></COLLADA>\n";
+        df.close();
+        Mesh dm; std::string de;
+        bool okDAE=loadMeshAuto(daePath,dm,&de);
+        ok(okDAE && dm.triCount()==2, "DAE 带 <unit>/<up_axis> 仍正常加载");
+        if (okDAE) {
+            Vec3 lo,hi; meshBounds(dm,lo,hi);
+            // 原顶点 y=0,z∈[0,1] -> Z_UP 转 Y-up (x,z,-y)，再乘 meter=2：x,y∈[0,2], z=0
+            ok(std::fabs(hi.x-2.0f)<0.02f && std::fabs(hi.y-2.0f)<0.02f,
+               "DAE <unit meter=2> 缩放与 Z_UP->Y_UP 转换生效");
+        }
+        removeFile(daePath);
+
+        const char* fbxPath="selftest_unit_axis.fbx";
+        std::ofstream ff(saveMeshFile(fbxPath,std::ios::binary));
+        ff << "; FBX 7.4.0 project file\n"
+           << "GlobalSettings: {\n  Properties70: {\n"
+           << "    P: \"UnitScaleFactor\", \"double\", \"Number\", 2, 2\n"
+           << "    P: \"UpAxis\", \"int\", \"Integer\", 2, 2\n"
+           << "  }\n}\n"
+           << "Objects: {\n"
+           << "  Geometry: 1, \"Geometry::Quad\", \"Mesh\" {\n"
+           << "    Vertices: *12 { a: 0,0,0,1,0,0,1,0,1,0,0,1 }\n"
+           << "    PolygonVertexIndex: *4 { a: 0,1,2,-4 }\n"
+           << "  }\n}\n";
+        ff.close();
+        Mesh fm; std::string fe;
+        bool okFBX=loadMeshAuto(fbxPath,fm,&fe);
+        ok(okFBX && fm.triCount()==2, "FBX GlobalSettings 夹具加载成功");
+        if (okFBX) {
+            Vec3 lo,hi; meshBounds(fm,lo,hi);
+            ok(std::fabs(hi.x-2.0f)<0.02f && std::fabs(hi.y-2.0f)<0.02f,
+               "FBX UnitScaleFactor 与 Z-up->Y-up 生效");
+        } else if (!fe.empty()) std::printf("    FBX 错误: %s\n",fe.c_str());
+        removeFile(fbxPath);
+
+        const char* usdPath="selftest_unit_axis.usda";
+        std::ofstream uf(saveMeshFile(usdPath,std::ios::binary));
+        uf << "#usda 1.0\n(\n    metersPerUnit = 2\n    upAxis = \"Z\"\n)\n"
+           << "def Mesh \"Quad\" {\n"
+           << "    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)]\n"
+           << "    int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]\n}\n";
+        uf.close();
+        Mesh um; std::string ue;
+        bool okUSD=loadMeshAuto(usdPath,um,&ue);
+        ok(okUSD && um.triCount()==2, "USD 阶段元数据夹具加载成功");
+        if (okUSD) {
+            Vec3 lo,hi; meshBounds(um,lo,hi);
+            ok(std::fabs(hi.x-2.0f)<0.02f && std::fabs(hi.y-2.0f)<0.02f,
+               "USD metersPerUnit 与 Z-up->Y-up 生效");
+        } else if (!ue.empty()) std::printf("    USD 错误: %s\n",ue.c_str());
+        removeFile(usdPath);
     }
 
     std::printf("\n===== 结果: %d 通过 / %d 失败 =====\n", gPass, gFail);

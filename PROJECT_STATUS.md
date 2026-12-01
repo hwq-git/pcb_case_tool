@@ -2,8 +2,8 @@
 
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
 > **新分支入口**：`HANDOVER.md`（`dev/3d-slicing` 分支，从 `dev/next-stage`/`f1ef23f` 切出）。本文保留完整历史与细节。
-> **更新时间**：2026-12-01（修复 STEP B-rep 曲面导入：新增圆柱/圆锥/平面参数化、PCURVE 采样与带孔面三角化，自检 178→182 项）
-> **Git 状态**：`main` 分支，HEAD `5984a3c`（STEP B-rep 曲面与内孔修复，178→182 项）；历史修复 `1bc6379`（新格式同步）、`45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
+> **更新时间**：2026-12-01（修复 STEP 孔壁锥化；参考 assimp/tinygltf/IfcOpenShell 审计各格式，自检 178→191 项）
+> **Git 状态**：`main` 分支，HEAD `1f14c04` + 本轮格式审计修复（待提交，182→191 项）；历史修复 `5984a3c`（STEP B-rep 曲面与内孔修复，178→182 项）、`1bc6379`（新格式同步）、`45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
@@ -56,7 +56,7 @@ cd pcb_case_tool
 ./run.sh config_sphere.ini        # 指定配置启动
 ./run.sh "D:/中文路径/模型.obj"   # 命令行直接打开 3D 模型
 ./run.sh a.stl b.obj              # 一次打开多个模型（并排显示）
-./build/selftest.exe              # 单独跑 182 项回归自检
+./build/selftest.exe              # 单独跑 191 项回归自检
 python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另存为）
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板 + 四种新格式
 python gui_capture.py gui_shots_slice slice slice_export slice_imgui  # 切片预览/导出/面板
@@ -269,6 +269,20 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 **踩坑**：Cox–De Boor 基函数数组需多留一个槽（`i=n, k=1` 会读 `b[n+1]`）；桥接多边形不能重复首尾点，否则耳切会跨孔连边；ORIENTED_EDGE 的 `.F.` 只需反转一次（不要既反向传端点又反转采样结果）。
 
+### 3.16 参考 assimp / tinygltf / IfcOpenShell 审计各格式（2026-12-01，编译 + 191 自检 + GUI 实拍通过）
+
+**起因**：用户反馈 3.15 的正视图里孔壁仍收成锥形。根因是公共 `ext::triangulatePolygon` 把边界上的共线采样点当成“三角形内部有点”，所有耳朵被堵死后退化成从首点出发的扇形三角化——圆柱面被撕成锥面。
+
+| 参考项目 | 学到的做法 | 本项目修复 |
+|---|---|---|
+| IfcOpenShell（OCCT 网格器） | 每个 B-rep 面独立网格化，孔由面边界自然处理；反向面交换三角形绕序 | `ext_common.cpp` 耳切改为严格内部判定 + 预剔除共线点 + 修正反向索引映射；M3 正视孔壁恢复等半径圆孔，面数 2687→1643 |
+| tinygltf | accessor 支持 `byteStride` / `normalized` / `sparse`，primitive 支持 TRIANGLES/STRIP/FAN，并校验索引范围 | `gltf_io.cpp` 统一分量读取并应用 sparse 覆盖；新增 TRIANGLE_STRIP / TRIANGLE_FAN 展开 |
+| assimp FBX / Collada / USD | FBX `GlobalSettings.UnitScaleFactor` 与 UpAxis 根节点变换；DAE `<unit meter>` + `up_axis`；USD `metersPerUnit` / `upAxis` | `fbx_io.cpp` / `dae_io.cpp` / `usdz_io.cpp` 读取元数据并统一施加缩放与 Z/X-up→Y-up 旋转；无元数据的旧文件保持原样 |
+
+**验证**：`./build_mingw.sh` **191 / 191**（新增 9 项：glTF sparse + strip、DAE 单位/上轴、FBX 单位/上轴、USD 单位/上轴、STEP 孔壁非锥化等）；`-DPCB_ENABLE_IMGUI=OFF` 降级构建同样 191 / 191；GUI 实拍 `gui_shots_step/shot_step_front.png` 为贯通圆孔、无锥形汇聚。截图脚本新增 `step_front` 场景（左键拖动回正视角）。
+
+**边界**：仍未引入第三方几何库；B 样条曲面、NURBS 曲面、骨骼动画、FBX 材质贴图等保持原有边界；VDB 仍为体素立方体表面。
+
 ---
 
 ## 4. 未完成 / 已知限制
@@ -309,7 +323,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - ✅ 切片引擎零图形依赖，纳入 `CORE_SOURCES`；自检 21 项专项覆盖求交/闭环/层高/内孔/G-code/SVG/DXF。
 - 临时测试产物 `selftest_slice.*` / `slice_output.*` / `tmp_*` 已加入 `.gitignore`。
 - 仍无 CI、无单元测试框架（自检是单文件断言式，够用但不是框架）。
-- ✅ 已用 `-DPCB_ENABLE_IMGUI=OFF` 重建并跑 182 项自检（含蒙皮、贴图与 STEP B-rep 专项），全绿，exe 正常生成。
+- ✅ 已用 `-DPCB_ENABLE_IMGUI=OFF` 重建并跑 191 项自检（含蒙皮、贴图与 STEP B-rep 专项），全绿，exe 正常生成。
 - 旧预览图（`preview_sphere.png` 等）是改动前的快照，不含新状态栏；新预览图由实拍脚本生成。
 - 文档与代码同步靠人工。
 
@@ -385,7 +399,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - **GUI 实拍**：`python gui_capture.py gui_shots`（ctypes 枚举窗口 → GDI `BitBlt`/`GetDIBits` → 纯 Python zlib 写 PNG，无 PIL），脚本会模拟按键、`WM_DROPFILES` 多文件拖放、另存为对话框。启动 exe 时要用**项目根目录的绝对路径**（DLL 都在那里）并设 `GALLIUM_DRIVER=llvmpipe`。
 - **拖放模拟**：`PostMessageW(WM_DROPFILES=0x0233)` + `GlobalAlloc/GlobalLock`；ctypes 必须显式设 `restype/argtypes` 为 `c_void_p`，否则 64 位句柄被截断。
 - **射线验证开孔**：Möller–Trumbore 求交，检查孔中心处厚度区间内无面、非开孔区有面（比肉眼看截图可靠）。
-- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 182 项）；也可单独跑 `./build/selftest.exe`。
+- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 191 项）；也可单独跑 `./build/selftest.exe`。
 - **蒙皮可见性验证**：合成带骨骼 glTF 断言关节矩阵生效且不重复施加节点变换；真实角色用 GUI 实拍确认（只看 HUD 面数不够 —— 顶点在绑定空间时面数照样正确）。
 - **切片正确性验证**：无头切片盒体 / 圆管 / 球体，断言层数、轮廓闭合、even-odd 内孔不填充；G-code 断言指令齐全 + E 单调递增；`buildGCode` 不写文件便于直接比对字符串。
 - **截图轮廓看不见时**：别急着改代码，先用 Python 解 PNG（zlib + 扫线）统计暖色像素或对比开关前后截图的差异字节数——本轮实际颜色是 RGB 237/201/95，肉眼淡但确实渲染了；同时确认截图时机在切片完成之后。
@@ -396,10 +410,10 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 ## 8. 下一个会话的建议起点
 
-1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图、OBJ UV 修复与 STEP B-rep 曲面导入均已落地；182 项自检与 GUI 实拍同步完成。
+1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图、OBJ UV 修复与 STEP B-rep 曲面导入均已落地；191 项自检与 GUI 实拍同步完成。
 2. 若继续完善，按性价比排序：切片填充优化（层间交替角度 / 回抽 / 搭接）、凹轮廓（even-odd 多区间，不引入 CSG）、glTF 法线/粗糙度贴图与动画姿势、`O` 多选与另存为补实拍。
 3. ImGui 面板目前只改内存参数、不写回 ini；如需固化参数，可做「导出当前参数为新 ini」按钮。
-4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 182 项自检并全绿（切片、蒙皮、贴图与 STEP 解析都不依赖 ImGui，已实测）。
+4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 191 项自检并全绿（切片、蒙皮、贴图与 STEP 解析都不依赖 ImGui，已实测）。
 
 **不要做的事**：不要把项目拉回「动画软件 / 编辑器」方向；不要为了「纯 C」推翻现有 C++11 代码；不要移除 `config.ini` + 快捷键替代方案；不要为圆形开孔贸然引入 CSG 库（轮廓条带化已经够用，破坏零外部几何依赖不划算）。
 
@@ -426,7 +440,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `case_builder.h/cpp` | 配置解析（含 5 个颜色字段）、轮廓开孔、外壳与 5 种形状生成、分件生成 |
 | `math3d.h` | `Vec3` / `Mat4`（复用自 `blackhole_simulation`） |
 | `slicer.h/cpp` | 3D 切片引擎（三角-平面求交 / 轮廓缝合 / 外壳偏移 / 填充 / G-code·SVG·DXF / ini 解析） |
-| `selftest.cpp` | 182 项无头回归自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项 + 4 项 STEP B-rep 专项，纳入 CMake 与构建脚本） |
+| `selftest.cpp` | 191 项无头回归自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项 + 4 项 STEP B-rep + 9 项格式细节专项，纳入 CMake 与构建脚本） |
 | `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图） |
 | `demo_model.ply/.off/.glb/.gltf` | 同一模型的四种新格式演示文件 |
 | `config.ini` / `config_*.ini` | 默认配置 + 示例（含 `config_round_cutout/slot.ini`、`config_colors.ini`） |

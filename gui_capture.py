@@ -158,6 +158,19 @@ def key(vk, shift=False, ctrl=False):
     time.sleep(0.35)
 
 
+def drag(dx, dy, steps=16):
+    """左键拖动旋转相机：main.cpp 中 dx/dy * 0.008 弧度。"""
+    x, y = 520, 340
+    user32.SetCursorPos(x, y)
+    time.sleep(0.1)
+    user32.mouse_event(0x0002, 0, 0, 0, 0)   # LEFTDOWN
+    for i in range(1, steps + 1):
+        user32.SetCursorPos(x + dx * i // steps, y + dy * i // steps)
+        time.sleep(0.03)
+    user32.mouse_event(0x0004, 0, 0, 0, 0)   # LEFTUP
+    time.sleep(0.5)
+
+
 def drop_files(hwnd, paths):
     # DROPFILES: pFiles=20, pt(8), fNC(4), fWide(4)，之后是 UTF-16LE 路径 + 双 NUL
     text = "".join(p + "\0" for p in paths) + "\0"
@@ -280,12 +293,15 @@ def main():
             app = App(["test_color_model.obj"])
         elif scene == "color_vc":
             app = App(["test_vertex_color.obj"])
-        elif scene == "user_texture":
+        elif scene in ("user_texture", "step_front"):
             raw = os.environ.get("PCB_CAPTURE_FILES", "")
             paths = [p for p in raw.split(";") if p]
             if not paths:
                 raise ValueError("user_texture 需要设置 PCB_CAPTURE_FILES（分号分隔路径）")
             app = App(paths)
+            if scene == "step_front":
+                # 默认 yaw=0.7 / pitch=0.32，拖回 yaw=0 / pitch=0 的正视图
+                drag(-88, -40)
         else:
             raise ValueError("未知场景 " + scene)
         try:
@@ -369,6 +385,8 @@ def main():
                 app.shot(os.path.join(out, "shot_slice_imgui.png"))
             elif scene == "user_texture":
                 app.shot(os.path.join(out, "shot_user_texture.png"))
+            elif scene == "step_front":
+                app.shot(os.path.join(out, "shot_step_front.png"))
             elif scene == "formats":
                 exts = ("ply", "off", "glb", "gltf")
                 paths = [os.path.join(ROOT, "demo_model." + e) for e in exts]

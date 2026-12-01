@@ -618,6 +618,45 @@ static void walkNodes(const ext::XmlNode& node, const Mat4& parent, DaeContext& 
 
 } // namespace
 
+// assimp 在根节点施加 <unit meter> 缩放并把 X/Z_UP 转成 Y_UP（本项目为 Y-up）。
+static void applyAssetTransform(const ext::XmlNode& collada, Mesh& out) {
+    double scale=1.0;
+    int up=1;
+    std::vector<const ext::XmlNode*> assets;
+    directChildren(collada,"asset",assets);
+    for (size_t i=0;i<assets.size();++i) {
+        std::vector<const ext::XmlNode*> units;
+        directChildren(*assets[i],"unit",units);
+        if (!units.empty()) {
+            const char* m=units[0]->attrOr("meter").c_str();
+            if (m && *m) {
+                double v=std::strtod(m,0);
+                if (std::isfinite(v) && v>1e-9) scale=v;
+            }
+        }
+        std::vector<const ext::XmlNode*> ups;
+        directChildren(*assets[i],"up_axis",ups);
+        if (!ups.empty()) {
+            std::string u=ext::lower(nodeText(ups[0]));
+            if (u.find("z_up")!=std::string::npos) up=2;
+            else if (u.find("x_up")!=std::string::npos) up=0;
+        }
+    }
+    if (std::fabs(scale-1.0)<1e-9 && up==1) return;
+    for (size_t i=0;i<out.pos.size();++i) {
+        Vec3 p=out.pos[i];
+        if (up==2) p=Vec3(p.x,p.z,-p.y);
+        else if (up==0) p=Vec3(-p.y,p.x,p.z);
+        out.pos[i]=p*(float)scale;
+        if (i<out.nor.size()) {
+            Vec3 n=out.nor[i];
+            if (up==2) n=Vec3(n.x,n.z,-n.y);
+            else if (up==0) n=Vec3(-n.y,n.x,n.z);
+            out.nor[i]=n;
+        }
+    }
+}
+
 bool loadDAE(const std::string& path, Mesh& out, std::string* err) {
     out.clear();
     std::ifstream f = openMeshFile(path, std::ios::binary);
@@ -688,6 +727,7 @@ bool loadDAE(const std::string& path, Mesh& out, std::string* err) {
     }
 
     if (!ctx.allHaveNormal) out.computeNormals();
+    applyAssetTransform(*collada, out);
 
     if (!ctx.firstTexPath.empty()) {
         MeshTexture tex;

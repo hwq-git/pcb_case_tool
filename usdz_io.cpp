@@ -669,6 +669,44 @@ static bool parseUSDA(const std::vector<char>& bytes, Mesh& out, std::string* er
 
 } // namespace
 
+// USDA 阶段元数据：metersPerUnit / upAxis（assimp 同样在根节点处理）。
+static void readUsdStageMetadata(const std::vector<char>& bytes, double& scale, int& upAxis) {
+    std::string text(bytes.begin(), bytes.end());
+    size_t p=text.find("metersPerUnit");
+    if (p!=std::string::npos) {
+        size_t eq=text.find('=',p);
+        if (eq!=std::string::npos && eq-p<64) {
+            double v=std::strtod(text.c_str()+eq+1,0);
+            if (std::isfinite(v) && v>1e-9) scale=v;
+        }
+    }
+    p=text.find("upAxis");
+    if (p!=std::string::npos) {
+        size_t q=text.find('"',p);
+        if (q!=std::string::npos && q-p<32) {
+            char axis=(char)std::toupper((unsigned char)text[q+1]);
+            if (axis=='Z') upAxis=2;
+            else if (axis=='X') upAxis=0;
+        }
+    }
+}
+
+static void applyUsdStageTransform(Mesh& mesh, double scale, int upAxis) {
+    if (std::fabs(scale-1.0)<1e-9 && upAxis==1) return;
+    for (size_t i=0;i<mesh.pos.size();++i) {
+        Vec3 p=mesh.pos[i];
+        if (upAxis==2) p=Vec3(p.x,p.z,-p.y);
+        else if (upAxis==0) p=Vec3(-p.y,p.x,p.z);
+        mesh.pos[i]=p*(float)scale;
+        if (i<mesh.nor.size()) {
+            Vec3 n=mesh.nor[i];
+            if (upAxis==2) n=Vec3(n.x,n.z,-n.y);
+            else if (upAxis==0) n=Vec3(-n.y,n.x,n.z);
+            mesh.nor[i]=n;
+        }
+    }
+}
+
 bool loadUSDZ(const std::string& path, Mesh& out, std::string* err) {
     out.clear();
     const std::string ext = lowerExt(path);
@@ -710,5 +748,10 @@ bool loadUSDZ(const std::string& path, Mesh& out, std::string* err) {
         return false;
     }
 
-    return parseUSDA(bytes, out, err);
+    if (!parseUSDA(bytes, out, err)) return false;
+    double scale=1.0;
+    int upAxis=1;
+    readUsdStageMetadata(bytes, scale, upAxis);
+    applyUsdStageTransform(out, scale, upAxis);
+    return true;
 }

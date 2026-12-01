@@ -94,6 +94,66 @@ static double propDouble(const Prop* p, double def = 0.0) {
 static std::string propStr(const Prop* p) {
     return p ? p->sval : std::string();
 }
+// GlobalSettings 的 P 节点：二进制首参是 "P"，ASCII 首参直接是属性名。
+static double propNumber(const Prop* p) {
+    if (!p) return 0.0;
+    if (p->type=='F' || p->type=='D' || p->type=='f' || p->type=='d') return p->dval;
+    if (p->type=='Y' || p->type=='I' || p->type=='L' || p->type=='i' || p->type=='l')
+        return (double)p->ival;
+    return 0.0;
+}
+
+static void readGlobalSettings(const std::vector<FbxNode>& roots,
+                               double& unitScale, int& upAxis) {
+    std::vector<const FbxNode*> settings;
+    for (size_t i=0;i<roots.size();++i)
+        collectDescendants(roots[i],"GlobalSettings",settings);
+    for (size_t i=0;i<settings.size();++i) {
+        const FbxNode* props70=findChild(*settings[i],"Properties70");
+        if (!props70) continue;
+        for (size_t j=0;j<props70->children.size();++j) {
+            const FbxNode& p=props70->children[j];
+            if (p.name!="P") continue;
+            size_t nameAt=p.props.size() && propStr(&p.props[0])=="P" ? 1 : 0;
+            if (nameAt>=p.props.size()) continue;
+            std::string key=ext::lower(propStr(&p.props[nameAt]));
+            double value=0.0;
+            bool found=false;
+            for (size_t k=nameAt+1;k<p.props.size() && !found;++k) {
+                char t=p.props[k].type;
+                if (t=='S' || t=='R' || t=='b' || t=='i' || t=='l' || t=='f' || t=='d') {
+                    if (t=='i'||t=='l'||t=='f'||t=='d') continue;   // 数组不是标量值
+                    continue;
+                }
+                value=propNumber(&p.props[k]);
+                found=(value!=0.0 || p.props[k].ival==0);
+            }
+            if (!found) continue;
+            if (key=="unitscalefactor" && std::isfinite(value) && value>1e-6)
+                unitScale=value;
+            else if (key=="upaxis" && value>=0 && value<=2)
+                upAxis=(int)value;
+        }
+    }
+}
+
+// assimp 的 correctRootTransform 把 FBX 轴元数据作用到根节点；这里直接作用到顶点。
+static void applyFbxRootTransform(Mesh& mesh, double unitScale, int upAxis) {
+    if (std::fabs(unitScale-1.0)<1e-9 && upAxis==1) return;
+    for (size_t i=0;i<mesh.pos.size();++i) {
+        Vec3 p=mesh.pos[i];
+        if (upAxis==2) p=Vec3(p.x,p.z,-p.y);         // Z-up -> Y-up
+        else if (upAxis==0) p=Vec3(-p.y,p.x,p.z);    // X-up -> Y-up
+        mesh.pos[i]=p*(float)unitScale;
+        if (i<mesh.nor.size()) {
+            Vec3 n=mesh.nor[i];
+            if (upAxis==2) n=Vec3(n.x,n.z,-n.y);
+            else if (upAxis==0) n=Vec3(-n.y,n.x,n.z);
+            mesh.nor[i]=n;
+        }
+    }
+}
+
 static const Prop* findArrayProp(const FbxNode& n) {
     for (size_t i = 0; i < n.props.size(); ++i)
         if (n.props[i].isArray) return &n.props[i];
@@ -756,6 +816,10 @@ bool loadFBX(const std::string& path, Mesh& out, std::string* err) {
         if (roots.empty()) { setErr(err, "FBX ASCII 文件为空或未识别到节点"); return false; }
     }
 
+    double unitScale=1.0;
+    int upAxis=1;                 // FBX/assimp 默认 Y-up
+    readGlobalSettings(roots, unitScale, upAxis);
+
     std::vector<const FbxNode*> geoms, models, conns;
     for (size_t i = 0; i < roots.size(); ++i) {
         collectDescendants(roots[i], "Geometry", geoms);
@@ -824,6 +888,8 @@ bool loadFBX(const std::string& path, Mesh& out, std::string* err) {
         setErr(err, "FBX 没有可加载的静态 Mesh（不支持骨骼动画 / NURBS / BlendShape / 空几何）");
         return false;
     }
+    applyFbxRootTransform(result, unitScale, upAxis);
+    if (result.nor.size()!=result.pos.size()) result.computeNormals();
     out = result;
     return true;
 }

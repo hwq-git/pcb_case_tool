@@ -17,7 +17,7 @@
 ## 快速开始
 
 ```bash
-# 编译（会自动跑一遍 178 项无头回归自检）
+# 编译（会自动跑一遍 191 项无头回归自检）
 ./build_mingw.sh
 
 # 运行（llvmpipe 软件渲染，必须走这个脚本）
@@ -172,17 +172,17 @@ grid_color    = #3F3F52      # 地面网格
 | OBJ | `v/vt/vn`、负索引、BOM/CRLF | `v` / `vn` / `f`，含顶点色扩展 | MTL 只读 `Kd` |
 | PLY | ASCII + binary_little_endian | ASCII | 颜色写 `uchar red/green/blue`，多边形按 fan 三角化 |
 | OFF | OFF / COFF / NOFF | OFF / COFF | COFF 保留颜色 |
-| glTF 2.0 | `.gltf`（data URI 或同目录 `.bin`） | 内嵌 base64 buffer | 读 POSITION/NORMAL/COLOR_0/索引、节点 matrix/TRS |
+| glTF 2.0 | `.gltf`（data URI 或同目录 `.bin`） | 内嵌 base64 buffer | 读 POSITION/NORMAL/COLOR_0/索引（含 sparse）、节点 matrix/TRS、TRIANGLES/STRIP/FAN |
 | GLB | glTF 2.0 二进制容器 | 完整 GLB 容器 | 同上，文件更小 |
-| FBX | 7.x 二进制 + ASCII 静态网格 | — | 读 Geometry / 多边形 / UV / 顶点色 / 简单 Model 变换；不支持 6.x、骨骼动画 |
-| DAE | COLLADA 1.4/1.5 三角形 / 多边形 | — | 读 source / accessor / 节点变换 / `map_Kd` 颜色与贴图 |
+| FBX | 7.x 二进制 + ASCII 静态网格 | — | 读 Geometry / 多边形 / UV / 顶点色 / 简单 Model 变换 / GlobalSettings 单位与上轴；不支持 6.x、骨骼动画 |
+| DAE | COLLADA 1.4/1.5 三角形 / 多边形 | — | 读 source / accessor / 节点变换 / `map_Kd` 颜色与贴图 / `<unit>` 与 `up_axis` |
 | STEP / STP | AP203/214 B-rep 实用子集 | — | PLANE / 圆柱 / 圆锥参数面 + PCURVE 曲线采样 + 带孔面三角化；B 样条曲面 / NURBS 曲面不支持 |
-| USDZ | ZIP 内的 USDA 文本层；裸 `.usda` 也可 | — | 读 Mesh points / faceVertexIndices / UV / 变换；USDC 二进制层不支持 |
+| USDZ | ZIP 内的 USDA 文本层；裸 `.usda` 也可 | — | 读 Mesh points / faceVertexIndices / UV / 变换 / `metersPerUnit` 与 `upAxis`；USDC 二进制层不支持 |
 | VDB | OpenVDB 二进制 FloatGrid | — | 体素表面按立方体输出（跳过内部面）；不做 marching cubes，blosc 不支持 |
 
 `demo_model.ply/.off/.glb/.gltf` 是同一钻石模型的四份演示文件，可直接拖放或用 `python gui_capture.py gui_shots_new formats` 实拍。
 `ext_demo.fbx/.dae/.step/.usdz/.vdb` 是五种新格式的回归夹具（同一 1×1 平面或一小段体素），可用 `python gui_capture.py gui_shots_ext user_texture` + `PCB_CAPTURE_FILES` 复现实拍。
-glTF 读取是实用子集：只处理三角形列表（mode=4），显示基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景选择。新增的五种格式均为**只读**，能力边界见上表，不支持的子集会给出明确中文报错而不是静默丢面。
+glTF 读取是实用子集：处理 TRIANGLES / TRIANGLE_STRIP / TRIANGLE_FAN，支持 accessor sparse 覆盖、基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景选择。新增的五种格式均为**只读**，能力边界见上表，不支持的子集会给出明确中文报错而不是静默丢面。
 
 ## 预览
 
@@ -202,7 +202,7 @@ glTF 读取是实用子集：只处理三角形列表（mode=4），显示基础
 ## 回归自检与实拍
 
 ```bash
-./build/selftest.exe              # 178 项：配置、绕序、开孔、6 格式回读、5 新格式加载、颜色、切片、蒙皮、贴图
+./build/selftest.exe              # 191 项：配置、绕序、开孔、6 格式回读、5 新格式加载、颜色、切片、蒙皮、贴图
 python gui_capture.py gui_shots   # 启动窗口、模拟按键/多文件拖放/另存为，逐场景截 PNG
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板开关 + 四种新格式并排加载
 ```
@@ -248,7 +248,7 @@ third_party/stb/      vendored stb_image v2.34（public domain）
 case_builder.h/cpp    配置解析、轮廓开孔、五种形状、分件生成
 slicer.h/cpp          3D 切片引擎：三角-平面求交、轮廓缝合、外壳偏移、填充、G-code/SVG/DXF
 math3d.h              Vec3 / Mat4（复用自黑洞项目）
-selftest.cpp          178 项无头回归自检（纳入构建，含切片/蒙皮/贴图/新格式专项）
+selftest.cpp          191 项无头回归自检（纳入构建，含切片/蒙皮/贴图/新格式专项）
 gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL）
 demo_model.*          同一模型的 PLY / OFF / glTF / GLB 四份演示文件
 config*.ini           默认配置与各种示例

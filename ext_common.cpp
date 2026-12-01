@@ -251,12 +251,54 @@ void triangulatePolygon(const std::vector<Vec3>& pts, std::vector<int>& out) {
         else if (axis==1) p2[i]=std::make_pair(v.x,v.z);
         else p2[i]=std::make_pair(v.x,v.y);
     }
+    std::vector<int> ids(n);
+    for (int i=0;i<(int)n;++i) ids[i]=i;
     double area=0;
     for (size_t i=0;i<n;++i) {
         const std::pair<float,float>& a=p2[i]; const std::pair<float,float>& b=p2[(i+1)%n];
         area += (double)a.first*b.second-(double)b.first*a.second;
     }
-    if (area<0) std::reverse(p2.begin(),p2.end());
+    // 反向时需要同时翻转 id 映射，否则返回的索引指向错误的原始顶点
+    if (area<0) {
+        std::reverse(p2.begin(),p2.end());
+        std::reverse(ids.begin(),ids.end());
+    }
+
+    // 边界上的共线采样点（例如圆柱面的矩形参数域有数百个共线点）会堵死
+    // 所有“耳朵”：严格在三角形内部的点才算阻挡，共线点直接剔除。
+    std::vector<std::pair<float,float> > compact;
+    std::vector<int> compactIds;
+    for (size_t i=0;i<p2.size();++i) {
+        if (!compact.empty() && std::fabs(compact.back().first-p2[i].first)<1e-9 &&
+            std::fabs(compact.back().second-p2[i].second)<1e-9) continue;
+        compact.push_back(p2[i]); compactIds.push_back(ids[i]);
+    }
+    bool changed=true;
+    while (changed && compact.size()>3) {
+        changed=false;
+        for (size_t i=0;i<compact.size();++i) {
+            const std::pair<float,float>& a=compact[(i+compact.size()-1)%compact.size()];
+            const std::pair<float,float>& b=compact[i];
+            const std::pair<float,float>& c=compact[(i+1)%compact.size()];
+            double cr=(b.first-a.first)*(c.second-a.second)-(b.second-a.second)*(c.first-a.first);
+            double l1=std::hypot((double)b.first-a.first,(double)b.second-a.second);
+            double l2=std::hypot((double)c.first-b.first,(double)c.second-b.second);
+            double scale=std::max(1.0, std::max(l1,l2));
+            if (std::fabs(cr) > 1e-9*scale) continue;
+            // 仅剔除同向共线点，保留 180° 折返点（可能是孔的桥接点）
+            double dot=(b.first-a.first)*(c.first-b.first)+(b.second-a.second)*(c.second-b.second);
+            if (dot <= 0) continue;
+            compact.erase(compact.begin()+i);
+            compactIds.erase(compactIds.begin()+i);
+            changed=true;
+            break;
+        }
+    }
+    p2.swap(compact);
+    ids.swap(compactIds);
+    n=p2.size();
+    if (n<3) { out.clear(); return; }
+
     std::vector<int> rem(n);
     for (int i=0;i<(int)n;++i) rem[i]=i;
     std::vector<int> res;
@@ -277,19 +319,23 @@ void triangulatePolygon(const std::vector<Vec3>& pts, std::vector<int>& out) {
                 double c1=(b.first-a.first)*(q.second-a.second)-(b.second-a.second)*(q.first-a.first);
                 double c2=(c.first-b.first)*(q.second-b.second)-(c.second-b.second)*(q.first-b.first);
                 double c3=(a.first-c.first)*(q.second-c.second)-(a.second-c.second)*(q.first-c.first);
-                if (c1>=0 && c2>=0 && c3>=0) { contains=true; break; }
+                if (c1>1e-9 && c2>1e-9 && c3>1e-9) { contains=true; break; }
             }
             if (contains) continue;
-            res.push_back(ip); res.push_back(ic); res.push_back(inext);
+            res.push_back(ids[ip]); res.push_back(ids[ic]); res.push_back(ids[inext]);
             rem.erase(rem.begin()+i); clipped=true; break;
         }
         if (!clipped) break;
     }
     if (rem.size()==3) {
-        res.push_back(rem[0]); res.push_back(rem[1]); res.push_back(rem[2]);
-    } else {
-        // 耳切失败（自相交 / 退化）时用 fan 兜底
-        for (size_t i=1;i+1<n;++i) { res.push_back(0); res.push_back((int)i); res.push_back((int)i+1); }
+        res.push_back(ids[rem[0]]); res.push_back(ids[rem[1]]); res.push_back(ids[rem[2]]);
+    } else if (rem.size() >= 3) {
+        // 极少发生的兜底：对已剔除共线点的多边形做扇形三角化
+        for (size_t i=1;i+1<rem.size();++i) {
+            res.push_back(ids[rem[0]]);
+            res.push_back(ids[rem[i]]);
+            res.push_back(ids[rem[i+1]]);
+        }
     }
     out=res;
 }

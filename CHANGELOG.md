@@ -5,6 +5,21 @@
 
 ---
 
+## 本轮：参考 assimp / tinygltf / IfcOpenShell 审计格式（2026-12-01）
+
+**现象**：上一轮 STEP 修复后，M3 螺母正视图的中心孔壁仍收成锥形。自检 **182 → 191** 项。
+
+| 变更 | 文件 |
+|---|---|
+| 公共耳切：严格内部判定、预剔除共线点、反向索引映射修正；孔壁不再退化为扇形锥面 | `ext_common.cpp` |
+| glTF accessor 统一分量读取 + sparse 覆盖；新增 TRIANGLE_STRIP / TRIANGLE_FAN 展开 | `gltf_io.cpp` |
+| FBX GlobalSettings 的 UnitScaleFactor / UpAxis；DAE `<unit meter>` / `up_axis`；USD `metersPerUnit` / `upAxis` | `fbx_io.cpp`、`dae_io.cpp`、`usdz_io.cpp` |
+| 9 项专项断言 + `step_front` GUI 实拍场景 | `selftest.cpp`、`gui_capture.py` |
+
+**验证**：主构建与 `-DPCB_ENABLE_IMGUI=OFF` 降级构建均 **191 / 191**；`gui_shots_step/shot_step_front.png` 显示贯通圆孔、无锥形汇聚。
+
+---
+
 ## 本轮：STEP B-rep 曲面导入修复（2026-12-01）
 
 **现象**：打开真实的 M3 六角螺母 STEP（`D:/Backup/Downloads/M3.step`）时模型碎成尖片，中心孔、倒角全部丢失。自检 **178 → 182** 项。
