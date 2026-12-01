@@ -3,7 +3,7 @@
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
 > **新分支入口**：`HANDOVER.md`（`dev/3d-slicing` 分支，从 `dev/next-stage`/`f1ef23f` 切出）。本文保留完整历史与细节。
 > **更新时间**：2026-12-01（修复 STEP 孔壁锥化；参考 assimp/tinygltf/IfcOpenShell 审计各格式，自检 178→191 项）
-> **Git 状态**：`main` 分支，HEAD `1f14c04` + 本轮格式审计修复（待提交，182→191 项）；历史修复 `5984a3c`（STEP B-rep 曲面与内孔修复，178→182 项）、`1bc6379`（新格式同步）、`45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
+> **Git 状态**：`main` 分支，HEAD `de4225e`（格式审计修复，182→191 项）；历史修复 `5984a3c`（STEP B-rep 曲面与内孔修复，178→182 项）、`1bc6379`（新格式同步）、`45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
@@ -389,6 +389,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `45cac05` | OBJ 贴图位置修复：缺 MTL 仍保留 vt 原始 UV、OBJ 的 V 方向独立处理（MTL + 独立贴图）、7 项专项自检（165 项） |
 | `2710a8e` | 新增 FBX / DAE / STEP / USDZ / VDB 五种只读导入格式 + 公共底座（zlib/ZIP/XML/耳切）+ 13 项专项自检（178 项） |
 | `5984a3c` | 修复 STEP B-rep 曲面与内孔导入（M3 六角螺母），新增 4 项专项自检（182 项） |
+| `de4225e` | 修复 STEP 孔壁锥化，参考 assimp/tinygltf/IfcOpenShell 审计格式，新增 9 项专项自检（191 项） |
 
 ---
 
