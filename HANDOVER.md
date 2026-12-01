@@ -2,7 +2,7 @@
 
 > **用途**：`dev/3d-slicing` 分支的接手入口，读完本文再动手；完整历史、踩坑与文件索引见 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)。
 > **分支**：`dev/3d-slicing`，从 `dev/next-stage` 的 `f1ef23f` 切出；本轮新增 3D 打印切片功能。
-> **更新时间**：2026-11-28（新增 FBX / DAE / STEP / USDZ / VDB 五种只读导入格式；读取 6→12 种，自检扩到 178 项）。
+> **更新时间**：2026-12-01（修复 STEP B-rep 曲面与孔导入；自检扩到 182 项）。
 
 ---
 
@@ -52,15 +52,15 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片�
 1. **必须 `./run.sh` 启动**：直接双击 exe 会走 ZINK/Vulkan 后端，窗口创建失败或黑屏。
 2. **编译前关掉正在运行的 `pcb_case.exe`**：exe 被占用时复制失败，会一直跑旧版本。
 3. `build_mingw.sh` 开头 `rm -rf build`：临时脚本放项目根目录，别放 build/。
-4. 构建脚本在复制 exe 前跑 `selftest.exe`（**178 项**），失败即中断、exe 不更新——这是设计不是故障。
+4. 构建脚本在复制 exe 前跑 `selftest.exe`（**182 项**），失败即中断、exe 不更新——这是设计不是故障。
 5. ImGui 后端**不能调用 `glfwSet*Callback`**（本机 `glfw3.dll` 会段错误）；事件从 `main.cpp` 回调显式转发给 `UiPanel::onKey/onChar/onMouse/onCursor/onScroll`。传给 `UiPanel::init` 的必须是 `GLFWwindow*`，不是 HWND。
 
 ---
 
 ## 4. 验证状态
 
-- `build_mingw.sh` 编译通过；`selftest` **178 通过 / 0 失败**（原 142 项 + 蒙皮专项 3 项 + 贴图专项 20 项）。
-- 关闭 ImGui 的降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已用本轮代码重建，178 项自检全过、exe 正常生成；切片、蒙皮与贴图都不依赖 ImGui，快捷键与导出在无面板构建下同样可用。
+- `build_mingw.sh` 编译通过；`selftest` **182 通过 / 0 失败**（原 178 项 + STEP B-rep 专项 4 项）。
+- 关闭 ImGui 的降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已用本轮代码重建，182 项自检全过、exe 正常生成；切片、蒙皮与贴图都不依赖 ImGui，快捷键与导出在无面板构建下同样可用。
 - GUI 实拍：`gui_shots_new/shot_imgui.png`、`shot_imgui_closed.png`、`shot_formats.png`（上一轮）。
 - 切片实拍：`gui_shots_slice/shot_slice.png`（状态栏「切片 54/107 层」，模型腰部橙色/蓝色轮廓）、`shot_slice_next.png`、`shot_slice_off.png`、`shot_slice_export.png`（三种格式均导出成功）、`shot_slice_imgui.png`（面板顶部切片参数区）。
 - 蒙皮实拍：`gui_shots_skin/shot_gltf.png`、`shot_glb.png`（角色与伞清晰可见）。
@@ -80,7 +80,7 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片�
 - 查看器**不编辑导入网格**：无选择、无变换、无修复、无测量。
 - 渲染为单方向光 Blinn-Phong：支持顶点色 / MTL `Kd` / PLY / COFF / `COLOR_0` / **基础色贴图**（glTF 与 OBJ MTL，vendored stb_image）；**不支持法线贴图 / 粗糙度 / 自发光 / 完整 MTL**。
 - glTF 读取只处理三角形列表（mode=4），**骨骼只还原静止姿态（CPU 蒙皮），不播动画、不做逐帧变形**；贴图只显示基础色，不读法线/粗糙度/自发光贴图、不读多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）。
-- 五种新格式只读：FBX 限 7.x 静态网格，STEP 限平面面片环，USDZ 限 USDA 文本层，VDB 为体素立方体表面；均不能作为导出目标。
+- 五种新格式只读：FBX 限 7.x 静态网格，STEP 支持平面 / 圆柱 / 圆锥 B-rep 面与内孔（B 样条曲面仍不支持），USDZ 限 USDA 文本层，VDB 为体素立方体表面；均不能作为导出目标。
 - HUD 依赖 GDI（`gdi32`），文件对话框依赖 `comdlg32`；ImGui 中文字体依赖 `C:/Windows/Fonts/simhei.ttf`，缺失时退回内置英文字形。
 - `MAX_TRIS` 现在是 `ModelManager` 构造参数（默认 40000），不再硬编码在 `main.cpp`。
 - **切片是实用子集，不是完整切片器**：轮廓缝合依赖截面线段端点精确重合，自相交/非流形网格会得到错误轮廓；偏移用角平分线法，尖角会限幅。无回抽 / 多材料 / 支撑 / 打印速度分层 / 桥接；填充是单向光栅（层间不交替角度）。G-code 是「可打印的几何骨架」，生产前建议在专业切片软件里核对参数。
@@ -94,7 +94,7 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片�
 2. 凹轮廓支持：按 even-odd 多区间生成实心段（不要为此引入 CSG 库）。
 3. glTF 扩展：读外部 `.bin` 的多 buffer、法线/粗糙度/自发光贴图（基础色贴图已支持）。
 4. ImGui 面板增加「保存当前参数到新 ini」按钮（当前只应用内存，不写回 ini）。
-5. ~~用 `-DPCB_ENABLE_IMGUI=OFF` 重跑自检~~ ✅ 已完成，178 项全绿。
+5. ~~用 `-DPCB_ENABLE_IMGUI=OFF` 重跑自检~~ ✅ 已完成，182 项全绿。
 6. glTF 动画姿势（贴图已支持基础色；动画仍只还原静止姿态）。
 
 **接手前必读**：`PROJECT_STATUS.md` 第 1 节（不要重启的方向）与第 5 节（踩过的坑）；几何改动后必须跑 `selftest` 的绕序检查。
@@ -118,7 +118,7 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片�
 | `case_builder.h/cpp` | 配置解析（含颜色）、轮廓开孔、5 种形状、分件生成 |
 | `hud.h/cpp` / `file_dialog.h/cpp` | GDI 文字 HUD / Windows 原生文件对话框 |
 | `slicer.h/cpp` | 3D 切片引擎：三角-平面求交、轮廓缝合/共线化简、外壳偏移、光栅填充、G-code/SVG/DXF，含 `slice_*` ini 解析 |
-| `selftest.cpp` / `gui_capture.py` | 178 项无头自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项）/ GUI 实拍脚本（含 `user_texture` 场景） |
+| `selftest.cpp` / `gui_capture.py` | 182 项无头自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项）/ GUI 实拍脚本（含 `user_texture` 场景） |
 | `demo_model.ply/.off/.glb/.gltf` | 同一模型的四种新格式演示文件 |
 | `test_texture.obj/.mtl/.png` | OBJ `map_Kd` + glTF 外部贴图共用的四色棋盘测试资源 |
 | `config*.ini` | 默认与示例配置（含 `config_colors.ini`） |

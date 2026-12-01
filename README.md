@@ -176,7 +176,7 @@ grid_color    = #3F3F52      # 地面网格
 | GLB | glTF 2.0 二进制容器 | 完整 GLB 容器 | 同上，文件更小 |
 | FBX | 7.x 二进制 + ASCII 静态网格 | — | 读 Geometry / 多边形 / UV / 顶点色 / 简单 Model 变换；不支持 6.x、骨骼动画 |
 | DAE | COLLADA 1.4/1.5 三角形 / 多边形 | — | 读 source / accessor / 节点变换 / `map_Kd` 颜色与贴图 |
-| STEP / STP | AP203/214 平面 B-rep 子集 | — | 读 POLY_LOOP / EDGE_LOOP 面片；曲面 B-rep、NURBS 不支持 |
+| STEP / STP | AP203/214 B-rep 实用子集 | — | PLANE / 圆柱 / 圆锥参数面 + PCURVE 曲线采样 + 带孔面三角化；B 样条曲面 / NURBS 曲面不支持 |
 | USDZ | ZIP 内的 USDA 文本层；裸 `.usda` 也可 | — | 读 Mesh points / faceVertexIndices / UV / 变换；USDC 二进制层不支持 |
 | VDB | OpenVDB 二进制 FloatGrid | — | 体素表面按立方体输出（跳过内部面）；不做 marching cubes，blosc 不支持 |
 
@@ -220,7 +220,7 @@ python gui_capture.py gui_shots_new imgui formats  # ImGui 面板开关 + 四种
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅。
 - **GUI 参数面板已可选提供**（按 I），改 ini + F5 仍是默认、始终可用的工作流；面板不会写回 ini。
 - glTF 读取是实用子集：只显示基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）。
-- 新格式只进不出：FBX 不含骨骼 / 动画 / NURBS；DAE 不含完整材质与控制器；STEP 只取平面面片环，曲面 B-rep 会被跳过；USDZ 只认 USDA 文本层；VDB 是体素立方体表面而非等值面。五者均不能作为另存为格式。
+- 新格式只进不出：FBX 不含骨骼 / 动画 / NURBS；DAE 不含完整材质与控制器；STEP 支持平面 / 圆柱 / 圆锥 B-rep 面与内孔（含 PCURVE 的线 / 圆 / B 样条），但不读 B 样条曲面与 NURBS 曲面；USDZ 只认 USDA 文本层；VDB 是体素立方体表面而非等值面。五者均不能作为另存为格式。
 
 ## 文件结构
 
@@ -232,7 +232,7 @@ ext_formats.h         FBX / DAE / STEP / USDZ / VDB 只读接口声明
 ext_common.cpp        zlib 解压、ZIP 读取、轻量 XML 解析、多边形三角化
 fbx_io.cpp            FBX 7.x 二进制 / ASCII 静态网格（含 zlib 压缩数组）
 dae_io.cpp            COLLADA source / accessor / primitive / 节点变换
-step_io.cpp           STEP 实体扫描、POLY_LOOP / EDGE_LOOP 面片三角化
+step_io.cpp           STEP 实体扫描、PCURVE 曲线采样、参数曲面与带孔面三角化
 usdz_io.cpp           USDZ ZIP 解包 + USDA 文本层 Mesh 解析
 vdb_io.cpp            OpenVDB 头 / grid index / leaf 体素表面提取
 ply_off_io.cpp        PLY（ASCII + 二进制）/ OFF（COFF/NOFF）读写

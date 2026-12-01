@@ -5,6 +5,23 @@
 
 ---
 
+## 本轮：STEP B-rep 曲面导入修复（2026-12-01）
+
+**现象**：打开真实的 M3 六角螺母 STEP（`D:/Backup/Downloads/M3.step`）时模型碎成尖片，中心孔、倒角全部丢失。自检 **178 → 182** 项。
+
+| 变更 | 文件 |
+|---|---|
+| 复杂实体扫描、PLANE/圆柱/圆锥参数曲面、PCURVE（LINE/CIRCLE/B 样条）采样、有理权重与 VECTOR 方向 | `step_io.cpp` |
+| 外环+内环带孔面三角化（无重复点桥接）、SEAM_CURVE 双 PCURVE、周期退化修正、共享三维边缓存消除黑缝 | `step_io.cpp` |
+| 保留 POLY_LOOP 三维兜底（旧 `ext_demo.step` 夹具） | `step_io.cpp` |
+| 4 项 B-rep 专项断言：加载 / 尺寸 / 体积 / 中心孔 | `selftest.cpp` |
+| 用户文件副本作为回归夹具 + GUI 实拍 | `step_brep_m3.step`、`gui_shots_step/shot_user_texture.png` |
+
+**验证**：主构建与 `-DPCB_ENABLE_IMGUI=OFF` 降级构建均 **182 / 182**；GUI 实拍中六角外形、圆锥倒角、中心孔内壁连续完整。
+**限制**：仍不读 B_SPLINE_SURFACE / NURBS 曲面、动画与完整材质，STEP 依旧只读。
+
+---
+
 ## 本轮：新增 FBX / DAE / STEP / USDZ / VDB 只读支持（2026-11-28）
 
 读取格式从 6 种扩到 **12 种**，导出仍为原 6 种；自检 **165 → 178** 项。

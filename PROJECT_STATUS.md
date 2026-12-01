@@ -2,8 +2,8 @@
 
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
 > **新分支入口**：`HANDOVER.md`（`dev/3d-slicing` 分支，从 `dev/next-stage`/`f1ef23f` 切出）。本文保留完整历史与细节。
-> **更新时间**：2026-11-28（新增 FBX / DAE / STEP / USDZ / VDB 五种只读导入格式，读取格式 6→12，自检 165→178 项）
-> **Git 状态**：`dev/3d-slicing` 分支，HEAD `2710a8e`（新增五种格式 165→178 项），工作区干净；历史修复 `45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
+> **更新时间**：2026-12-01（修复 STEP B-rep 曲面导入：新增圆柱/圆锥/平面参数化、PCURVE 采样与带孔面三角化，自检 178→182 项）
+> **Git 状态**：`main` 分支，HEAD `1bc6379` + 本轮 STEP B-rep 修复（待提交，178→182 项）；历史修复 `45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
@@ -56,7 +56,7 @@ cd pcb_case_tool
 ./run.sh config_sphere.ini        # 指定配置启动
 ./run.sh "D:/中文路径/模型.obj"   # 命令行直接打开 3D 模型
 ./run.sh a.stl b.obj              # 一次打开多个模型（并排显示）
-./build/selftest.exe              # 单独跑 178 项回归自检
+./build/selftest.exe              # 单独跑 182 项回归自检
 python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另存为）
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板 + 四种新格式
 python gui_capture.py gui_shots_slice slice slice_export slice_imgui  # 切片预览/导出/面板
@@ -243,11 +243,31 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 |---|---|---|
 | FBX 7.x 二进制 + ASCII | `fbx_io.cpp`：节点树 + 属性数组（zlib 压缩）、Geometry 多边形、LayerElement UV/Normal/Color、Model 变换与 Connections | 合成 GLB? 不，合成 FBX 夹具 2 三角形；不支持 6.x / 骨骼动画 / NURBS |
 | COLLADA 1.4/1.5 | `dae_io.cpp`：source/accessor、triangles/polylist/polygons、节点 matrix/TRS、diffuse 颜色与贴图 | 夹具 2 三角形 + UV 逐顶点保留；不支持控制器 / 完整材质 |
-| STEP / STP | `step_io.cpp`：实体扫描、POLY_LOOP / EDGE_LOOP 顶点环、耳切三角化、简单颜色 | 夹具 2 三角形；曲面 B-rep / NURBS 跳过并明确报错 |
+| STEP / STP | `step_io.cpp`：实体扫描、POLY_LOOP / EDGE_LOOP 顶点环、耳切三角化、简单颜色 | 夹具 2 三角形；曲面 B-rep 当时跳过（已在 3.15 补齐常见曲面） |
 | USDZ / USDA | `usdz_io.cpp`：ZIP 解包 + USDA 文本层 Mesh（points / faceVertexIndices / UV / xformOp） | 夹具 2 三角形；仅 USDA 文本层，USDC 明确报错 |
 | OpenVDB | `vdb_io.cpp`：头 / grid index / leaf mask + 值解压，输出体素外表面（跳过内部面） | 夹具 4 体素 → 36 三角形；不做 marching cubes、blosc 不支持、体素上限 5 万 |
 
 **验证**：主构建与 `-DPCB_ENABLE_IMGUI=OFF` 降级构建均 **178 / 178**（新增 13 项：格式列表、五格式加载、包围盒/法线、DAE UV、未知扩展名）；GUI 实拍 `gui_shots_ext/shot_user_texture.png`（五模型并排，HUD 显示 44 三角形）、`single_fbx.png` / `single_dae.png` / `single_step.png` / `single_usdz.png` / `single_vdb.png`。独立贴图对 DAE/FBX/USD 按左下原点翻转 V，glTF 仍不翻转。
+
+### 3.15 STEP B-rep 曲面导入修复（2026-12-01，编译 + 182 自检 + GUI 实拍通过）
+
+**现象**：用户打开 `D:/Backup/Downloads/M3.step`（M3 六角螺母，21 个面：平面 / 12 个圆锥倒角 / 圆柱孔 / 带内环端面）时只看到破碎尖片，中心孔与倒角完全丢失（见原始反馈截图）。
+
+**根因**：旧 `step_io.cpp` 只取每条 `EDGE_CURVE` 的两个端点当直线，且只取第一个 `FACE_BOUND`，所有圆弧、双曲线倒角与内孔都被丢弃。
+
+| 修复点 | 实现 |
+|---|---|
+| 实体扫描 | 支持 `#n = ( A(...) B(...) );` 复杂实体，提取 `B_SPLINE_CURVE_WITH_KNOTS` 与有理权重 |
+| 参数曲面 | `PLANE` / `CYLINDRICAL_SURFACE` / `CONICAL_SURFACE` 的统一 eval / inverse |
+| PCURVE 采样 | 解引用 `PCURVE → DEFINITIONAL_REPRESENTATION → 曲线`，支持 LINE / CIRCLE / B 样条；VECTOR 方向正确解析；圆柱整圆在参数域是跨越一整圈的直线，补出一个周期 |
+| 带孔面 | 外环 + 内环按面积分类，统一方向后用无重复点桥接成简单多边形，再耳切三角化 |
+| 缝边 | `SEAM_CURVE` 同一曲面两条 PCURVE 按正向 / 反向分别取；参数域整圆退化时尝试 ±2π 平移恢复面积 |
+| 一致性 | 三维边曲线缓存：每个 `EDGE_CURVE` 只按弧长采样一次，相邻面投影同一三维点列，消除渲染黑缝 |
+| 向后兼容 | 保留 `POLY_LOOP` 直接三角化路径（`ext_demo.step` 夹具的 PLANE 法线与顶点不一致，走三维兜底） |
+
+**验证**：`./build_mingw.sh` **182 / 182**（新增 4 项：M3 加载 / 尺寸 6.35×5.5×2.4 / 正体积 / 中心孔半径 1.5）；GUI 实拍 `gui_shots_step/shot_user_texture.png` 显示完整六角螺母、连续倒角与可见孔壁；回归夹具 `step_brep_m3.step`（用户原文件副本）已纳入仓库。
+
+**踩坑**：Cox–De Boor 基函数数组需多留一个槽（`i=n, k=1` 会读 `b[n+1]`）；桥接多边形不能重复首尾点，否则耳切会跨孔连边；ORIENTED_EDGE 的 `.F.` 只需反转一次（不要既反向传端点又反转采样结果）。
 
 ---
 
@@ -275,7 +295,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - 渲染是单方向光 Blinn-Phong：**支持顶点色 / MTL `Kd` / PLY uchar 颜色 / COFF / glTF `COLOR_0` / 基础色贴图（glTF 与 OBJ MTL）；不支持法线贴图 / 完整 MTL 材质**；STL 无颜色信息
 - glTF 读取只处理三角形列表（mode=4）；**骨骼只还原静止姿态，不播动画、不做逐帧变形**；贴图只显示基础色，不读法线/粗糙度/自发光贴图 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）
 - 简化阈值默认 40000，现为 `ModelManager` 构造参数（`main.cpp` 传入），不再硬编码在 `main.cpp`；简化结果**仅用于显示**。
-- 五种新格式**只读**：FBX 限 7.x 静态网格（无动画 / NURBS），DAE 限常见几何与简单材质，STEP 只取平面面片环（曲面 B-rep 跳过），USDZ 只认 USDA 文本层（USDC 明确报错），VDB 输出体素立方体表面（不做等值面、blosc 不支持）；导出格式仍为 STL / OBJ / PLY / OFF / GLB / glTF。
+- 五种新格式**只读**：FBX 限 7.x 静态网格（无动画 / NURBS），DAE 限常见几何与简单材质，STEP 支持 PLANE / CYLINDRICAL_SURFACE / CONICAL_SURFACE + PCURVE（LINE/CIRCLE/B_SPLINE）与内孔（见 3.15），B_SPLINE_SURFACE / NURBS 曲面仍跳过，USDZ 只认 USDA 文本层（USDC 明确报错），VDB 输出体素立方体表面（不做等值面、blosc 不支持）；导出格式仍为 STL / OBJ / PLY / OFF / GLB / glTF。
 - HUD 依赖 Windows GDI（`gdi32`）与 comdlg32（`file_dialog.cpp` 有非 Windows 的空实现，但GL 主程序本就只跑 Windows）
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅
 - **切片是实用子集而非完整切片器**：轮廓缝合依赖截面线段端点精确重合，自相交/非流形网格会得到错误轮廓；偏移用角平分线法，尖角会限幅。无回抽 / 多材料 / 支撑 / 桥接；填充为单向光栅，层间不交替角度。G-code 是可打印的几何骨架，生产前建议在专业切片软件里核对参数。SVG/DXF 是尽力实现，失败只报错不影响 G-code。
@@ -289,7 +309,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - ✅ 切片引擎零图形依赖，纳入 `CORE_SOURCES`；自检 21 项专项覆盖求交/闭环/层高/内孔/G-code/SVG/DXF。
 - 临时测试产物 `selftest_slice.*` / `slice_output.*` / `tmp_*` 已加入 `.gitignore`。
 - 仍无 CI、无单元测试框架（自检是单文件断言式，够用但不是框架）。
-- ✅ 已用 `-DPCB_ENABLE_IMGUI=OFF` 重建并跑 178 项自检（含蒙皮与贴图专项），全绿，exe 正常生成。
+- ✅ 已用 `-DPCB_ENABLE_IMGUI=OFF` 重建并跑 182 项自检（含蒙皮、贴图与 STEP B-rep 专项），全绿，exe 正常生成。
 - 旧预览图（`preview_sphere.png` 等）是改动前的快照，不含新状态栏；新预览图由实拍脚本生成。
 - 文档与代码同步靠人工。
 
@@ -354,6 +374,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `557dde4` | 贴图颜色 / UV 修复：sRGB 上传、glTF 去掉多余 V 翻转、保留简化后的逐顶点 UV、URI 百分号解码（158 项） |
 | `45cac05` | OBJ 贴图位置修复：缺 MTL 仍保留 vt 原始 UV、OBJ 的 V 方向独立处理（MTL + 独立贴图）、7 项专项自检（165 项） |
 | `2710a8e` | 新增 FBX / DAE / STEP / USDZ / VDB 五种只读导入格式 + 公共底座（zlib/ZIP/XML/耳切）+ 13 项专项自检（178 项） |
+| 2026-12-01 | 修复 STEP B-rep 曲面与内孔导入（M3 六角螺母），新增 4 项专项自检（182 项） |
 
 ---
 
@@ -364,7 +385,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - **GUI 实拍**：`python gui_capture.py gui_shots`（ctypes 枚举窗口 → GDI `BitBlt`/`GetDIBits` → 纯 Python zlib 写 PNG，无 PIL），脚本会模拟按键、`WM_DROPFILES` 多文件拖放、另存为对话框。启动 exe 时要用**项目根目录的绝对路径**（DLL 都在那里）并设 `GALLIUM_DRIVER=llvmpipe`。
 - **拖放模拟**：`PostMessageW(WM_DROPFILES=0x0233)` + `GlobalAlloc/GlobalLock`；ctypes 必须显式设 `restype/argtypes` 为 `c_void_p`，否则 64 位句柄被截断。
 - **射线验证开孔**：Möller–Trumbore 求交，检查孔中心处厚度区间内无面、非开孔区有面（比肉眼看截图可靠）。
-- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 178 项）；也可单独跑 `./build/selftest.exe`。
+- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 182 项）；也可单独跑 `./build/selftest.exe`。
 - **蒙皮可见性验证**：合成带骨骼 glTF 断言关节矩阵生效且不重复施加节点变换；真实角色用 GUI 实拍确认（只看 HUD 面数不够 —— 顶点在绑定空间时面数照样正确）。
 - **切片正确性验证**：无头切片盒体 / 圆管 / 球体，断言层数、轮廓闭合、even-odd 内孔不填充；G-code 断言指令齐全 + E 单调递增；`buildGCode` 不写文件便于直接比对字符串。
 - **截图轮廓看不见时**：别急着改代码，先用 Python 解 PNG（zlib + 扫线）统计暖色像素或对比开关前后截图的差异字节数——本轮实际颜色是 RGB 237/201/95，肉眼淡但确实渲染了；同时确认截图时机在切片完成之后。
@@ -375,10 +396,10 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 ## 8. 下一个会话的建议起点
 
-1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图与本轮颜色/UV 修复均已落地；178 项自检与 GUI 实拍同步完成。
+1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图、OBJ UV 修复与 STEP B-rep 曲面导入均已落地；182 项自检与 GUI 实拍同步完成。
 2. 若继续完善，按性价比排序：切片填充优化（层间交替角度 / 回抽 / 搭接）、凹轮廓（even-odd 多区间，不引入 CSG）、glTF 法线/粗糙度贴图与动画姿势、`O` 多选与另存为补实拍。
 3. ImGui 面板目前只改内存参数、不写回 ini；如需固化参数，可做「导出当前参数为新 ini」按钮。
-4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 178 项自检并全绿（切片、蒙皮与贴图都不依赖 ImGui，已实测）。
+4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 182 项自检并全绿（切片、蒙皮、贴图与 STEP 解析都不依赖 ImGui，已实测）。
 
 **不要做的事**：不要把项目拉回「动画软件 / 编辑器」方向；不要为了「纯 C」推翻现有 C++11 代码；不要移除 `config.ini` + 快捷键替代方案；不要为圆形开孔贸然引入 CSG 库（轮廓条带化已经够用，破坏零外部几何依赖不划算）。
 
@@ -394,6 +415,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `ext_formats.h` / `ext_common.cpp` | 五种新格式只读接口、zlib 解压 / ZIP / XML / 三角化公共底座 |
 | `fbx_io.cpp` / `dae_io.cpp` / `step_io.cpp` / `usdz_io.cpp` / `vdb_io.cpp` | FBX / COLLADA / STEP / USDZ-USDA / OpenVDB 只读解析 |
 | `ext_demo.fbx/.dae/.step/.usdz/.vdb` | 五种新格式的回归夹具（前四种为同一 1×1 平面，VDB 为 4 体素） |
+| `step_brep_m3.step` / `gui_shots_step/shot_user_texture.png` | M3 六角螺母 B-rep 回归夹具 / 修复后 GUI 实拍（完整外形 + 孔壁） |
 | `texture_io.h/cpp` / `third_party/stb/` | 图片解码（vendored stb_image）、基础色贴图应用；`test_texture.obj/.mtl/.png` 为测试资源 |
 | `model_manager.h/cpp` | 模型列表、简化显示/原始导出、并排、切换、导出网格收集 |
 | `ui_panel.h/cpp` | 可选 ImGui 参数面板（关闭时为 no-op） |
@@ -404,7 +426,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `case_builder.h/cpp` | 配置解析（含 5 个颜色字段）、轮廓开孔、外壳与 5 种形状生成、分件生成 |
 | `math3d.h` | `Vec3` / `Mat4`（复用自 `blackhole_simulation`） |
 | `slicer.h/cpp` | 3D 切片引擎（三角-平面求交 / 轮廓缝合 / 外壳偏移 / 填充 / G-code·SVG·DXF / ini 解析） |
-| `selftest.cpp` | 178 项无头回归自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项，纳入 CMake 与构建脚本） |
+| `selftest.cpp` | 182 项无头回归自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项 + 4 项 STEP B-rep 专项，纳入 CMake 与构建脚本） |
 | `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图） |
 | `demo_model.ply/.off/.glb/.gltf` | 同一模型的四种新格式演示文件 |
 | `config.ini` / `config_*.ini` | 默认配置 + 示例（含 `config_round_cutout/slot.ini`、`config_colors.ini`） |

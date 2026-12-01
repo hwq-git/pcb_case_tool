@@ -737,6 +737,42 @@ int main() {
         ok(!loadMeshAuto("test_model.obj.badvdb",badVdb,&be), "未知扩展名仍被拒绝");
     }
 
+    // ---- B-rep STEP：圆锥倒角 / 圆柱孔 / 带内环的平面，曲线不再退化成端点直线 ----
+    {
+        Mesh nut; std::string ne;
+        bool good = loadMeshAuto("step_brep_m3.step", nut, &ne);
+        ok(good && nut.triCount() > 200,
+           std::string("B-rep STEP（M3 六角螺母）加载成功（")
+           + (good ? std::to_string(nut.triCount()) : std::string("0")) + " 面）");
+        if (!good) {
+            if (!ne.empty()) std::printf("    错误: %s\n", ne.c_str());
+        } else {
+            Vec3 lo, hi;
+            meshBounds(nut, lo, hi);
+            std::printf("    包围盒 (%.3f %.3f %.3f)..(%.3f %.3f %.3f)\n",
+                        lo.x, lo.y, lo.z, hi.x, hi.y, hi.z);
+            ok(std::fabs((hi.x-lo.x) - 6.3509f) < 0.25f &&
+               std::fabs((hi.y-lo.y) - 5.5f) < 0.25f &&
+               std::fabs((hi.z-lo.z) - 2.4f) < 0.25f,
+               "STEP 螺母尺寸符合图纸（对角 6.35 / 对边 5.5 / 厚 2.4）");
+
+            double vol = 0.0;
+            float minRadius = 1e9f;
+            for (size_t i = 0; i < nut.idx.size(); i += 3) {
+                const Vec3& a = nut.pos[nut.idx[i]];
+                const Vec3& b = nut.pos[nut.idx[i+1]];
+                const Vec3& c = nut.pos[nut.idx[i+2]];
+                vol += dot(a, cross(b, c)) / 6.0;
+                const Vec3* vs[3] = {&a, &b, &c};
+                for (int k = 0; k < 3; ++k)
+                    minRadius = std::min(minRadius, std::sqrt(vs[k]->x*vs[k]->x + vs[k]->y*vs[k]->y));
+            }
+            std::printf("    体积 %.3f mm^3，最小轴心距 %.3f mm\n", vol, minRadius);
+            ok(vol > 20.0 && vol < 60.0, "STEP 螺母体积合理且三角面法线朝外");
+            ok(minRadius > 1.40f && minRadius < 1.51f, "STEP 中心 M3 通孔保留（半径 1.5，没有被填实）");
+        }
+    }
+
     std::printf("\n===== 结果: %d 通过 / %d 失败 =====\n", gPass, gFail);
     return gFail==0 ? 0 : 1;
 }

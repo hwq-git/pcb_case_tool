@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -12,9 +13,16 @@
 #include <string>
 #include <vector>
 
-// ISO 10303-21 (STEP) 只读加载器：仅支持由 POLY_LOOP / EDGE_LOOP 描述的
-// 平面面片 B-rep 子集。解析策略是先把全文扫描成 #id -> (ENTITY, args) 表，
-// 再从 ADVANCED_FACE 出发沿引用链取出有序顶点环并三角化。
+// ISO 10303-21 (STEP) 只读加载器。
+//
+// 支持 AP203/AP214 常见的 B-rep 子集：
+//   - 曲面：PLANE / CYLINDRICAL_SURFACE / CONICAL_SURFACE
+//   - 边曲线：PCURVE 里的 LINE / CIRCLE / B_SPLINE_CURVE_WITH_KNOTS
+//             （含 DEFINITIONAL_REPRESENTATION 里的复杂实体与有理权重）
+//   - 面：外环 + 任意内环（孔），在参数域三角化后映射回三维
+//
+// 早期版本只取每条 EDGE_CURVE 的两个端点，圆弧、倒角样条全部退化成直线，
+// 且只取第一个 FACE_BOUND 导致中心孔被填实。本版按参数域处理，避免这两类错误。
 namespace {
 
 struct StepEntity {
@@ -26,10 +34,13 @@ struct StepEntity {
 
 typedef std::map<int, StepEntity> EntityMap;
 
-const size_t MAX_FACES     = 2000000;   // 防御：避免恶意文件爆内存
+const size_t MAX_FACES     = 2000000;
 const size_t MAX_TRIANGLES = 8000000;
+const double TWO_PI        = 6.28318530717958647692;
+const double PI_VALUE      = 3.14159265358979323846;
+const double UV_EPS        = 1e-5;
 
-// ---------- 基础工具 ----------
+// ---------- 文本 / 实体扫描 ----------
 
 static std::string upperName(const std::string& s) {
     std::string r(s);
@@ -42,7 +53,6 @@ static bool isNameChar(char c) {
     return std::isalnum((unsigned char)c) != 0 || c == '_';
 }
 
-// 跳过空白与 STEP 注释 /* ... */
 static void skipSpace(const std::string& s, size_t& i) {
     while (i < s.size()) {
         if (std::isspace((unsigned char)s[i])) { ++i; continue; }
@@ -55,35 +65,34 @@ static void skipSpace(const std::string& s, size_t& i) {
     }
 }
 
-static bool finitePoint(const Vec3& p) {
-    return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
-}
-
-static bool samePoint(const Vec3& a, const Vec3& b) {
-    return std::fabs(a.x - b.x) <= 1e-5f &&
-           std::fabs(a.y - b.y) <= 1e-5f &&
-           std::fabs(a.z - b.z) <= 1e-5f;
-}
-
-static bool degenerateTri(const Vec3& a, const Vec3& b, const Vec3& c) {
-    float e1 = length(b - a), e2 = length(c - a);
-    float scale = std::max(1.0f, std::max(e1, e2));
-    return length(cross(b - a, c - a)) <= 1e-7f * scale * scale;
-}
-
-static std::string unquote(const std::string& s) {
-    std::string t = ext::trim(s);
-    if (t.size() >= 2 && t[0] == '\'' && t[t.size() - 1] == '\'')
-        t = t.substr(1, t.size() - 2);
-    std::string r;
-    for (size_t i = 0; i < t.size(); ++i) {
-        if (t[i] == '\'' && i + 1 < t.size() && t[i + 1] == '\'') { r.push_back('\''); ++i; }
-        else r.push_back(t[i]);
+// 从位置 k（指向 '('）扫描到匹配的 ')'，返回 ')' 之后的位置。
+static bool scanParen(const std::string& s, size_t k, size_t& end) {
+    if (k >= s.size() || s[k] != '(') return false;
+    int depth = 0;
+    bool inStr = false;
+    for (size_t i = k; i < s.size(); ++i) {
+        char c = s[i];
+        if (inStr) {
+            if (c == '\'') {
+                if (i + 1 < s.size() && s[i + 1] == '\'') { ++i; continue; }
+                inStr = false;
+            }
+            continue;
+        }
+        if (c == '\'') { inStr = true; continue; }
+        if (c == '/' && i + 1 < s.size() && s[i + 1] == '*') {
+            size_t e = s.find("*/", i + 2);
+            if (e == std::string::npos) return false;
+            i = e + 1; continue;
+        }
+        if (c == '(') ++depth;
+        else if (c == ')') {
+            --depth;
+            if (depth == 0) { end = i + 1; return true; }
+        }
     }
-    return r;
+    return false;
 }
-
-// ---------- 正向实体扫描器（带括号嵌套计数与字符串状态） ----------
 
 static EntityMap scanEntities(const std::string& s) {
     EntityMap em;
@@ -103,54 +112,35 @@ static EntityMap scanEntities(const std::string& s) {
         if (j >= s.size() || s[j] != '=') { i = j; continue; }
         ++j;
         skipSpace(s, j);
-        size_t ns = j;
-        while (j < s.size() && isNameChar(s[j])) ++j;
-        if (j == ns) { i = j; continue; }         // 复杂实体实例 #n=(A(...)B(...)); 跳过
-        std::string name = upperName(s.substr(ns, j - ns));
-        skipSpace(s, j);
-        if (j >= s.size() || s[j] != '(') { i = j; continue; }
+        if (j >= s.size() || (s[j] != '(' && !isNameChar(s[j]))) { i = j; continue; }
 
-        int depth = 0;
-        bool inStr = false;
-        size_t as = j + 1;
-        size_t k = j;
-        bool closed = false;
-        for (; k < s.size(); ++k) {
-            char c = s[k];
-            if (inStr) {
-                if (c == '\'') {
-                    if (k + 1 < s.size() && s[k + 1] == '\'') { ++k; continue; } // STEP 转义 ''
-                    inStr = false;
-                }
-                continue;
-            }
-            if (c == '\'') { inStr = true; continue; }
-            if (c == '/' && k + 1 < s.size() && s[k + 1] == '*') {
-                size_t e = s.find("*/", k + 2);
-                if (e == std::string::npos) { k = s.size(); break; }
-                k = e + 1; continue;
-            }
-            if (c == '(') ++depth;
-            else if (c == ')') {
-                --depth;
-                if (depth == 0) { closed = true; break; }
-            }
+        size_t nameStart = j;
+        std::string name;
+        if (s[j] == '(') {
+            // 复杂实体：#n = ( A(...) B(...) ); 整体保存，按需提取子实体
+            name = "__COMPLEX__";
+        } else {
+            while (j < s.size() && isNameChar(s[j])) ++j;
+            name = upperName(s.substr(nameStart, j - nameStart));
         }
-        if (!closed) break;                        // 文件截断
-        std::string args = s.substr(as, k - as);
-        size_t semi = k + 1;
+        skipSpace(s, j);
+        if (j >= s.size() || s[j] != '(') { i = (j > nameStart ? j : nameStart + 1); continue; }
+        size_t end = 0;
+        if (!scanParen(s, j, end)) break;
+        std::string args = s.substr(j + 1, end - j - 2);
+        size_t semi = end;
         skipSpace(s, semi);
         if (semi < s.size() && s[semi] == ';') {
             em[(int)id] = StepEntity(name, args);
             i = semi + 1;
         } else {
-            i = k + 1;
+            i = end;
         }
     }
     return em;
 }
 
-// 按顶层逗号切分参数（忽略嵌套括号与字符串内的逗号）
+// 按顶层逗号切分（忽略嵌套括号与字符串）
 static std::vector<std::string> splitArgs(const std::string& s) {
     std::vector<std::string> r;
     int depth = 0;
@@ -184,8 +174,7 @@ static int parseRef(const std::string& s) {
     long v = std::strtol(t.c_str() + 1, &end, 10);
     if (end == t.c_str() + 1 || v <= 0 || v > 2147483647L) return -1;
     while (*end && std::isspace((unsigned char)*end)) ++end;
-    if (*end) return -1;
-    return (int)v;
+    return *end ? -1 : (int)v;
 }
 
 static void collectRefs(const std::string& s, std::vector<int>& out) {
@@ -206,9 +195,7 @@ static bool parseRefList(const std::string& s, std::vector<int>& out) {
     out.clear();
     std::string t = ext::trim(s);
     if (t.size() < 2 || t[0] != '(' || t[t.size() - 1] != ')') return false;
-    std::string inner = t.substr(1, t.size() - 2);
-    if (ext::trim(inner).empty()) return true;
-    std::vector<std::string> parts = splitArgs(inner);
+    std::vector<std::string> parts = splitArgs(t.substr(1, t.size() - 2));
     for (size_t i = 0; i < parts.size(); ++i) {
         int id = parseRef(parts[i]);
         if (id < 0) return false;
@@ -217,20 +204,49 @@ static bool parseRefList(const std::string& s, std::vector<int>& out) {
     return true;
 }
 
+static double parseDouble(const std::string& s, bool& ok) {
+    char* end = 0;
+    double v = std::strtod(ext::trim(s).c_str(), &end);
+    while (*end && std::isspace((unsigned char)*end)) ++end;
+    ok = (end != s.c_str() && *end == '\0' && std::isfinite(v));
+    return v;
+}
+
 static bool parseXYZ(const std::string& s, Vec3& v) {
     std::string t = ext::trim(s);
     if (t.size() < 2 || t[0] != '(' || t[t.size() - 1] != ')') return false;
     std::vector<std::string> p = splitArgs(t.substr(1, t.size() - 2));
-    if (p.size() != 3) return false;
+    if (p.size() < 3) return false;
     double d[3];
     for (int i = 0; i < 3; ++i) {
-        char* end = 0;
-        d[i] = std::strtod(p[i].c_str(), &end);
-        while (*end && std::isspace((unsigned char)*end)) ++end;
-        if (end == p[i].c_str() || *end || !std::isfinite(d[i])) return false;
+        bool ok = false;
+        d[i] = parseDouble(p[i], ok);
+        if (!ok) return false;
     }
     v = Vec3((float)d[0], (float)d[1], (float)d[2]);
-    return finitePoint(v);
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+struct DVec2 {
+    double x, y;
+    DVec2() : x(0), y(0) {}
+    DVec2(double a, double b) : x(a), y(b) {}
+    DVec2 operator+(const DVec2& o) const { return DVec2(x+o.x, y+o.y); }
+    DVec2 operator-(const DVec2& o) const { return DVec2(x-o.x, y-o.y); }
+    DVec2 operator*(double s) const { return DVec2(x*s, y*s); }
+};
+static double ddot(const DVec2& a, const DVec2& b) { return a.x*b.x + a.y*b.y; }
+static double dlen(const DVec2& a) { return std::sqrt(ddot(a,a)); }
+
+static bool parseVec2(const std::string& s, DVec2& v) {
+    std::string t = ext::trim(s);
+    if (t.size() < 2 || t[0] != '(' || t[t.size() - 1] != ')') return false;
+    std::vector<std::string> p = splitArgs(t.substr(1, t.size() - 2));
+    if (p.size() < 2) return false;
+    bool o1 = false, o2 = false;
+    v.x = parseDouble(p[0], o1);
+    v.y = parseDouble(p[1], o2);
+    return o1 && o2 && std::isfinite(v.x) && std::isfinite(v.y);
 }
 
 static const StepEntity* getEntity(const EntityMap& em, int id) {
@@ -239,115 +255,768 @@ static const StepEntity* getEntity(const EntityMap& em, int id) {
     return it == em.end() ? 0 : &it->second;
 }
 
-// ---------- 引用链解析 ----------
+static std::vector<std::string> argsOf(const EntityMap& em, int id) {
+    const StepEntity* e = getEntity(em, id);
+    return e ? splitArgs(e->args) : std::vector<std::string>();
+}
 
-// VERTEX_POINT -> CARTESIAN_POINT -> Vec3
-static bool resolvePoint(const EntityMap& em, int vpId, Vec3& out, std::set<int>& stack) {
-    if (vpId < 0 || !stack.insert(vpId).second) return false;
-    const StepEntity* vp = getEntity(em, vpId);
-    bool ok = false;
-    if (vp && vp->name == "VERTEX_POINT") {
-        std::vector<std::string> a = splitArgs(vp->args);
-        if (a.size() >= 2) {
-            const StepEntity* cp = getEntity(em, parseRef(a[1]));
-            if (cp && cp->name == "CARTESIAN_POINT") {
-                std::vector<std::string> ca = splitArgs(cp->args);
-                if (ca.size() >= 2) ok = parseXYZ(ca[1], out);
+// ---------- 参数曲面 ----------
+
+struct ParamSurface {
+    int kind;                 // 0 plane, 1 cylinder, 2 cone
+    Vec3 o, x, y, n;          // 放置：n 法线/轴向，x 参考方向，y = n × x
+    double r, semiAngle;
+    ParamSurface() : kind(-1), r(0), semiAngle(0) {}
+};
+
+static bool direction3(const EntityMap& em, int id, Vec3& d) {
+    std::vector<std::string> a = argsOf(em, id);
+    return a.size() >= 2 && parseXYZ(a[1], d) && length(d) > 1e-8f;
+}
+
+static bool point3(const EntityMap& em, int id, Vec3& p) {
+    std::vector<std::string> a = argsOf(em, id);
+    return a.size() >= 2 && parseXYZ(a[1], p);
+}
+
+static bool axis3(const EntityMap& em, int id, Vec3& o, Vec3& x, Vec3& y, Vec3& n) {
+    std::vector<std::string> a = argsOf(em, id);
+    if (a.size() < 2) return false;
+    if (!point3(em, parseRef(a[1]), o)) return false;
+    n = Vec3(0,0,1);
+    x = Vec3(1,0,0);
+    if (a.size() >= 3) direction3(em, parseRef(a[2]), n);
+    if (a.size() >= 4) direction3(em, parseRef(a[3]), x);
+    n = normalize(n);
+    // refDirection 可能不与 axis 正交，投影到平面后再取 y
+    x = x - n * dot(x, n);
+    if (length(x) < 1e-6f) x = (std::fabs(n.x) < 0.9f ? Vec3(1,0,0) : Vec3(0,1,0)) - n * (std::fabs(n.x) < 0.9f ? n.x : n.y);
+    x = normalize(x);
+    y = normalize(cross(n, x));
+    return true;
+}
+
+static bool buildSurface(const EntityMap& em, int id, ParamSurface& s) {
+    const StepEntity* e = getEntity(em, id);
+    if (!e) return false;
+    std::vector<std::string> a = splitArgs(e->args);
+    if (a.size() < 2) return false;
+    if (e->name == "PLANE") {
+        s.kind = 0;
+    } else if (e->name == "CYLINDRICAL_SURFACE") {
+        s.kind = 1;
+        bool ok = false;
+        s.r = parseDouble(a[2], ok);
+        if (!ok || s.r <= 0) return false;
+    } else if (e->name == "CONICAL_SURFACE") {
+        s.kind = 2;
+        bool ok1 = false, ok2 = false;
+        s.r = parseDouble(a[2], ok1);
+        s.semiAngle = parseDouble(a[3], ok2);
+        if (!ok1 || !ok2 || s.r < 0 || std::fabs(s.semiAngle) > 1.55) return false;
+    } else {
+        return false;                    // B_SPLINE_SURFACE 等暂不支持
+    }
+    return axis3(em, parseRef(a[1]), s.o, s.x, s.y, s.n);
+}
+
+// 参数域 -> 三维。u 为角度（弧度），v 为沿轴向距离。
+static Vec3 surfacePoint(const ParamSurface& s, const DVec2& uv) {
+    double ca = std::cos(uv.x), sa = std::sin(uv.x);
+    Vec3 radial = s.x * (float)ca + s.y * (float)sa;
+    if (s.kind == 0) return s.o + s.x * (float)uv.x + s.y * (float)uv.y;
+    double rho = s.r;
+    if (s.kind == 2) rho += uv.y * std::tan(s.semiAngle);
+    return s.o + radial * (float)rho + s.n * (float)uv.y;
+}
+
+// 三维 -> 参数域。hintU 用于解决圆柱/圆锥 seam 的 2π 歧义。
+static DVec2 surfaceInverse(const ParamSurface& s, const Vec3& p, double hintU) {
+    Vec3 d = p - s.o;
+    if (s.kind == 0)
+        return DVec2(dot(d, s.x), dot(d, s.y));
+    double u = std::atan2(dot(d, s.y), dot(d, s.x));
+    if (u < 0) u += TWO_PI;
+    if (hintU != 0.0) {
+        double k = std::floor((hintU - u) / TWO_PI + 0.5);
+        u += k * TWO_PI;
+    }
+    return DVec2(u, dot(d, s.n));
+}
+
+// ---------- PCURVE 采样（参数域里的线 / 圆 / B 样条） ----------
+
+struct CurveGeom {
+    int kind;                 // 0 line, 1 circle, 2 bspline
+    DVec2 origin, dir;        // line
+    DVec2 center, ref;        // circle
+    double radius;
+    int degree;
+    std::vector<DVec2> ctrl;
+    std::vector<double> weights;
+    std::vector<double> knots;
+    CurveGeom() : kind(-1), radius(0), degree(0) {}
+};
+
+static bool direction2(const EntityMap& em, int id, DVec2& d) {
+    const StepEntity* ve = getEntity(em, id);
+    if (!ve) return false;
+    // LINE 的方向参数是 VECTOR('', DIRECTION, 长度)，不是 DIRECTION 本身
+    if (ve->name == "VECTOR") {
+        std::vector<std::string> va = splitArgs(ve->args);
+        if (va.size() < 2) return false;
+        DVec2 unit;
+        if (!direction2(em, parseRef(va[1]), unit)) return false;
+        bool ok = false;
+        double scale = va.size() >= 3 ? parseDouble(va[2], ok) : 1.0;
+        d = unit * ((ok && std::fabs(scale) > 1e-9) ? scale : 1.0);
+        return true;
+    }
+    std::vector<std::string> a = splitArgs(ve->args);
+    if (a.size() < 2) return false;
+    DVec2 v;
+    if (!parseVec2(a[1], v)) {
+        Vec3 v3;
+        if (!parseXYZ(a[1], v3)) return false;
+        v = DVec2(v3.x, v3.y);
+    }
+    double l = dlen(v);
+    if (l < 1e-9) return false;
+    d = v * (1.0 / l);
+    return true;
+}
+
+static bool point2(const EntityMap& em, int id, DVec2& p) {
+    std::vector<std::string> a = argsOf(em, id);
+    return a.size() >= 2 && parseVec2(a[1], p);
+}
+
+static bool parseKnotData(const std::vector<std::string>& a, int multPos, int knotPos,
+                          int degree, std::vector<double>& knots) {
+    if ((int)a.size() <= knotPos) return false;
+    std::vector<std::string> knotStr = splitArgs(ext::trim(a[knotPos]).substr(1, ext::trim(a[knotPos]).size()-2));
+    std::vector<int> mults;
+    if (multPos >= 0 && (int)a.size() > multPos) {
+        std::string mt = ext::trim(a[multPos]);
+        if (mt.size() >= 2 && mt[0] == '(') {
+            std::vector<std::string> ms = splitArgs(mt.substr(1, mt.size()-2));
+            for (size_t i = 0; i < ms.size(); ++i) mults.push_back((int)std::strtol(ms[i].c_str(), 0, 10));
+        }
+    }
+    knots.clear();
+    for (size_t i = 0; i < knotStr.size(); ++i) {
+        bool ok = false;
+        double v = parseDouble(knotStr[i], ok);
+        if (!ok) return false;
+        int m = (i < mults.size() && mults[i] > 0) ? mults[i] : 1;
+        for (int k = 0; k < m; ++k) knots.push_back(v);
+    }
+    return (int)knots.size() >= degree * 2 + 2;
+}
+
+// 在复杂实体内部找 "NAME(" 后跟的配对括号内容
+static bool subEntityArgs(const std::string& inner, const std::string& name, std::string& out) {
+    size_t pos = inner.find(name + "(");
+    if (pos == std::string::npos) return false;
+    size_t open = pos + name.size();
+    size_t end = 0;
+    if (!scanParen(inner, open, end)) return false;
+    out = inner.substr(open + 1, end - open - 2);
+    return true;
+}
+
+static bool parseCurveGeom(const EntityMap& em, int id, CurveGeom& g) {
+    const StepEntity* e = getEntity(em, id);
+    if (!e) return false;
+    if (e->name == "LINE") {
+        std::vector<std::string> a = splitArgs(e->args);
+        if (a.size() < 3 || !point2(em, parseRef(a[1]), g.origin)) {
+            if (std::getenv("STEP_DEBUG")) std::fprintf(stderr, "STEP_DEBUG LINE %d: 起点解析失败\n", id);
+            return false;
+        }
+        if (!direction2(em, parseRef(a[2]), g.dir)) {
+            if (std::getenv("STEP_DEBUG")) std::fprintf(stderr, "STEP_DEBUG LINE %d: 方向解析失败\n", id);
+            return false;
+        }
+        bool ok = false;
+        double scale = 1.0;
+        if (a.size() >= 4) scale = parseDouble(a[3], ok) && ok ? std::fabs(scale) : 1.0;
+        g.kind = 0;
+        return true;
+    }
+    if (e->name == "CIRCLE") {
+        std::vector<std::string> a = splitArgs(e->args);
+        if (a.size() < 3) return false;
+        bool ok = false;
+        g.radius = parseDouble(a[2], ok);
+        if (!ok || g.radius <= 0) return false;
+        std::vector<std::string> pa = argsOf(em, parseRef(a[1]));
+        if (pa.size() < 2 || !point2(em, parseRef(pa[1]), g.center)) return false;
+        g.ref = DVec2(1,0);
+        if (pa.size() >= 3) direction2(em, parseRef(pa[2]), g.ref);
+        g.kind = 1;
+        return true;
+    }
+    std::vector<std::string> a;
+    bool complex = (e->name == "__COMPLEX__");
+    if (complex) {
+        std::string sub;
+        if (!subEntityArgs(e->args, "B_SPLINE_CURVE_WITH_KNOTS", sub)) return false;
+        a = splitArgs(sub);                       // (multiplicities, knots, spec)
+        std::string base, rat;
+        subEntityArgs(e->args, "B_SPLINE_CURVE", base);
+        std::vector<std::string> ba = splitArgs(base);
+        if (!ba.empty() && !ba[0].empty()) {
+            bool ok = false;
+            int d = (int)std::strtol(ba[0].c_str(), 0, 10);
+            if (ok || d > 0) g.degree = d;
+            if (ba.size() >= 2) {
+                std::vector<int> cps;
+                parseRefList("(" + ba[1] + ")", cps);
+                for (size_t i = 0; i < cps.size(); ++i) {
+                    DVec2 p;
+                    if (!point2(em, cps[i], p)) return false;
+                    g.ctrl.push_back(p);
+                }
             }
         }
+        if (subEntityArgs(e->args, "RATIONAL_B_SPLINE_CURVE", rat)) {
+            std::vector<std::string> ws = splitArgs(rat.substr(1, rat.size()-2));
+            for (size_t i = 0; i < ws.size(); ++i) {
+                bool ok = false;
+                double w = parseDouble(ws[i], ok);
+                if (ok) g.weights.push_back(w);
+            }
+        }
+        if (g.ctrl.empty() || !parseKnotData(a, 0, 1, g.degree, g.knots)) return false;
+    } else if (e->name == "B_SPLINE_CURVE_WITH_KNOTS") {
+        a = splitArgs(e->args);
+        if (a.size() < 8) return false;
+        g.degree = (int)std::strtol(a[1].c_str(), 0, 10);
+        std::vector<int> cps;
+        if (!parseRefList(a[2], cps)) return false;
+        for (size_t i = 0; i < cps.size(); ++i) {
+            DVec2 p;
+            if (!point2(em, cps[i], p)) return false;
+            g.ctrl.push_back(p);
+        }
+        if (!parseKnotData(a, 6, 7, g.degree, g.knots)) return false;
+    } else {
+        return false;
     }
-    stack.erase(vpId);
-    return ok;
+    if (g.degree <= 0 || g.ctrl.empty() || (int)g.ctrl.size() != (int)g.knots.size() - g.degree - 1)
+        return false;
+    if (g.weights.empty()) g.weights.assign(g.ctrl.size(), 1.0);
+    if (g.weights.size() != g.ctrl.size()) return false;
+    g.kind = 2;
+    return true;
 }
 
-// POLY_LOOP / VERTEX_LOOP：一串 EDGE_VERTEX 即为有序顶点
-static bool resolveEdgeVertexChain(const EntityMap& em, const std::vector<int>& evs,
-                                   std::vector<Vec3>& pts, std::set<int>& stack) {
-    pts.clear();
+static DVec2 evalBSpline(const CurveGeom& g, double t) {
+    const int n = (int)g.ctrl.size() - 1;
+    const int p = g.degree;
+    const double lo = g.knots[p], hi = g.knots[n + 1];
+    if (hi <= lo) return g.ctrl[0];
+    if (t < lo) t = lo;
+    if (t > hi) t = hi;
+    // 多留一个槽：k=1 时 i=n 会读 b[n+1]（对应 N_{n+1,0}，边界处为 0）
+    std::vector<double> b(n + 2, 0.0);
+    for (int i = 0; i <= n; ++i)
+        b[i] = (t >= g.knots[i] && (t < g.knots[i+1] || (i == n && t <= g.knots[i+1]))) ? 1.0 : 0.0;
+    for (int k = 1; k <= p; ++k) {
+        for (int i = n; i >= k; --i) {
+            double d1 = g.knots[i+k] - g.knots[i];
+            double d2 = g.knots[i+k+1] - g.knots[i+1];
+            double c1 = d1 > 1e-15 ? (t - g.knots[i]) / d1 : 0.0;
+            double c2 = d2 > 1e-15 ? (g.knots[i+k+1] - t) / d2 : 0.0;
+            double right = (i + 1 <= n) ? b[i+1] : 0.0;
+            b[i] = c1 * b[i] + c2 * right;
+        }
+    }
+    double sw = 0, sx = 0, sy = 0;
+    for (int i = 0; i <= n; ++i) {
+        double w = b[i] * g.weights[i];
+        sw += w; sx += w * g.ctrl[i].x; sy += w * g.ctrl[i].y;
+    }
+    if (std::fabs(sw) < 1e-15) return g.ctrl[0];
+    return DVec2(sx / sw, sy / sw);
+}
+
+// 相邻面各自沿自己的 PCURVE 采样同一条三维边时，点数/位置不同会在渲染时形成细缝。
+// 统一按三维弧长重采样：边界顶点由三维曲线决定，两个面必然重合。
+static void finalizeSamples(const ParamSurface& surf, std::vector<DVec2>& out) {
+    if (out.size() < 2) return;
+    std::vector<Vec3> p3;
+    p3.reserve(out.size());
+    for (size_t i = 0; i < out.size(); ++i) p3.push_back(surfacePoint(surf, out[i]));
+    std::vector<double> acc(p3.size(), 0.0);
+    for (size_t i = 1; i < p3.size(); ++i)
+        acc[i] = acc[i-1] + length(p3[i] - p3[i-1]);
+    double total = acc.back();
+    if (!(total > 1e-7)) return;
+    int seg = (int)std::ceil(total / 0.08);
+    seg = std::max(2, std::min(seg, 120));
+
+    std::vector<Vec3> res;
+    res.push_back(p3[0]);
+    size_t cur = 1;
+    for (int i = 1; i < seg; ++i) {
+        double target = total * (double)i / (double)seg;
+        while (cur < p3.size()-1 && acc[cur] < target) ++cur;
+        double span = acc[cur] - acc[cur-1];
+        double t = span > 1e-12 ? (target - acc[cur-1]) / span : 0.0;
+        res.push_back(p3[cur-1] + (p3[cur] - p3[cur-1]) * (float)t);
+    }
+    res.push_back(p3.back());
+
+    std::vector<DVec2> q;
+    q.reserve(res.size());
+    for (size_t i = 0; i < res.size(); ++i) {
+        double hint = i ? q.back().x : 0.0;
+        DVec2 uv = surfaceInverse(surf, res[i], hint);
+        if (q.empty() || std::fabs(q.back().x-uv.x) > UV_EPS || std::fabs(q.back().y-uv.y) > UV_EPS)
+            q.push_back(uv);
+    }
+    out = q;
+}
+
+static double angleDelta(double from, double to) {
+    double d = to - from;
+    while (d >  PI_VALUE) d -= TWO_PI;
+    while (d < -PI_VALUE) d += TWO_PI;
+    return d;
+}
+
+static bool sameUV(const DVec2& a, const DVec2& b) {
+    return std::fabs(a.x-b.x) < UV_EPS && std::fabs(a.y-b.y) < UV_EPS;
+}
+
+static void samplePcurve(const EntityMap& em, const ParamSurface& surf,
+                         int pcurveId, int curve3d, const Vec3& p1, const Vec3& p2,
+                         std::vector<DVec2>& out) {
+    out.clear();
+    // PCURVE 本身只是 'surface + DEFINITIONAL_REPRESENTATION'，真正几何在后者里
+    for (int depth = 0; depth < 4; ++depth) {
+        const StepEntity* pe = getEntity(em, pcurveId);
+        if (!pe) break;
+        if (pe->name == "PCURVE" || pe->name == "DEFINITIONAL_REPRESENTATION") {
+            std::vector<int> repRefs;
+            if (pe->name == "PCURVE") {
+                std::vector<std::string> pa = splitArgs(pe->args);
+                if (pa.size() >= 3) collectRefs(pa[2], repRefs);
+            } else {
+                collectRefs(pe->args, repRefs);
+            }
+            if (repRefs.empty()) break;
+            pcurveId = repRefs[0];
+        } else break;
+    }
+    CurveGeom g;
+    bool haveGeom = parseCurveGeom(em, pcurveId, g);
+    // 二维放置的原点/控制点可作为 seam 2π 歧义的参考
+    double hintU = 0.0;
+    if (haveGeom) {
+        if (g.kind == 0) hintU = g.origin.x;
+        else if (g.kind == 1) hintU = g.center.x;
+        else if (!g.ctrl.empty()) hintU = g.ctrl[0].x;
+    }
+    DVec2 q1 = surfaceInverse(surf, p1, hintU);
+    DVec2 q2 = surfaceInverse(surf, p2, hintU);
+
+    if (haveGeom && g.kind == 2) {
+        // B 样条实体的节点区间就是这条边的参数区间，直接整段采样
+        if (std::getenv("STEP_DEBUG"))
+            std::fprintf(stderr, "STEP_DEBUG bspline id=%d degree=%d ctrl=%d knots=%d\n",
+                         pcurveId, g.degree, (int)g.ctrl.size(), (int)g.knots.size());
+        double lo = g.knots[g.degree], hi = g.knots[(int)g.knots.size()-1-g.degree];
+        int n = 24;
+        for (int i = 0; i <= n; ++i) {
+            double t = lo + (hi - lo) * (double)i / (double)n;
+            DVec2 q = evalBSpline(g, t);
+            if (out.empty() || !sameUV(out.back(), q)) out.push_back(q);
+        }
+        finalizeSamples(surf, out);
+        return;
+    }
+    if (haveGeom && g.kind == 0) {
+        double dd = ddot(g.dir, g.dir);
+        if (dd < 1e-12) {
+            out.push_back(q1); out.push_back(q2); finalizeSamples(surf, out); return;
+        }
+        // 圆柱面上的整圆边：端点重合，但参数域里是跨越一整圈的直线
+        //（例如 u: 0 -> -2π）。此时按方向补出一个周期，否则孔壁只剩一条线。
+        const StepEntity* c3 = getEntity(em, curve3d);
+        if (std::getenv("STEP_DEBUG"))
+            std::fprintf(stderr, "STEP_DEBUG line pcurve=%d curve3d=%d/%s same=%d q1=(%.3f,%.3f) q2=(%.3f,%.3f)\n",
+                         pcurveId, curve3d, c3 ? c3->name.c_str() : "null", (int)sameUV(q1,q2),
+                         q1.x, q1.y, q2.x, q2.y);
+        if (sameUV(q1, q2) && c3 && c3->name == "CIRCLE") {
+            int n = 64;
+            for (int i = 0; i <= n; ++i) {
+                double t = TWO_PI * (double)i / (double)n;
+                out.push_back(q1 + g.dir * t);
+            }
+            finalizeSamples(surf, out);
+            return;
+        }
+        double t1 = ddot(q1 - g.origin, g.dir) / dd;
+        double t2 = ddot(q2 - g.origin, g.dir) / dd;
+        out.push_back(g.origin + g.dir * t1);
+        out.push_back(g.origin + g.dir * t2);
+        finalizeSamples(surf, out);
+        return;
+    }
+    if (haveGeom && g.kind == 1 && g.radius > 0) {
+        double a1 = std::atan2(q1.y - g.center.y, q1.x - g.center.x);
+        double a2 = std::atan2(q2.y - g.center.y, q2.x - g.center.x);
+        double delta = angleDelta(a1, a2);
+        if (sameUV(q1, q2)) delta = TWO_PI;       // 整圆边
+        int n = std::max(6, (int)std::ceil(std::fabs(delta) / TWO_PI * 64));
+        n = std::min(n, 128);
+        for (int i = 0; i <= n; ++i) {
+            double a = a1 + delta * (double)i / (double)n;
+            out.push_back(g.center + DVec2(std::cos(a), std::sin(a)) * g.radius);
+        }
+        if (std::getenv("STEP_DEBUG"))
+            std::fprintf(stderr, "STEP_DEBUG circle: q1=(%.3f,%.3f) q2=(%.3f,%.3f) delta=%.3f n=%d first=(%.3f,%.3f)\n",
+                         q1.x, q1.y, q2.x, q2.y, delta, n, out[0].x, out[0].y);
+        finalizeSamples(surf, out);
+        return;
+    }
+    out.push_back(q1);
+    out.push_back(q2);
+    finalizeSamples(surf, out);
+}
+
+// ---------- 共享边的统一三维采样 ----------
+
+typedef std::map<int, std::vector<Vec3> > CurveCache;
+static bool resolvePoint(const EntityMap& em, int vpId, Vec3& out);
+
+// 每个三维边曲线只采样一次：相邻面投影同一个三维点列，不会出现 T 型接缝/黑缝。
+static CurveCache buildCurveCache(const EntityMap& em) {
+    CurveCache cache;
+    for (EntityMap::const_iterator it = em.begin(); it != em.end(); ++it) {
+        if (it->second.name != "EDGE_CURVE") continue;
+        std::vector<std::string> ea = splitArgs(it->second.args);
+        if (ea.size() < 4) continue;
+        Vec3 p1, p2;
+        if (!resolvePoint(em, parseRef(ea[1]), p1) || !resolvePoint(em, parseRef(ea[2]), p2)) continue;
+        int curveId = parseRef(ea[3]);
+        const StepEntity* sc = getEntity(em, curveId);
+        if (!sc || (sc->name != "SURFACE_CURVE" && sc->name != "SEAM_CURVE")) continue;
+        std::vector<int> refs;
+        collectRefs(sc->args, refs);
+        if (refs.empty()) continue;
+        int curve3d = refs[0];
+        if (cache.count(curve3d)) continue;
+
+        for (size_t i = 1; i < refs.size(); ++i) {
+            const StepEntity* pe = getEntity(em, refs[i]);
+            if (!pe || pe->name != "PCURVE") continue;
+            std::vector<std::string> pa = splitArgs(pe->args);
+            if (pa.size() < 2) continue;
+            ParamSurface surf;
+            if (!buildSurface(em, parseRef(pa[1]), surf)) continue;
+            std::vector<DVec2> uv;
+            samplePcurve(em, surf, refs[i], curve3d, p1, p2, uv);
+            if (uv.size() < 2) continue;
+            std::vector<Vec3> pts;
+            for (size_t k = 0; k < uv.size(); ++k) pts.push_back(surfacePoint(surf, uv[k]));
+            if (pts.size() >= 2) { cache[curve3d] = pts; break; }
+        }
+    }
+    return cache;
+}
+
+// ---------- 面环 / 三角化 ----------
+
+static bool resolvePoint(const EntityMap& em, int vpId, Vec3& out) {
+    std::vector<std::string> a = argsOf(em, vpId);
+    if (a.size() < 2) return false;
+    const StepEntity* cp = getEntity(em, parseRef(a[1]));
+    if (!cp || cp->name != "CARTESIAN_POINT") return false;
+    std::vector<std::string> ca = splitArgs(cp->args);
+    return ca.size() >= 2 && parseXYZ(ca[1], out);
+}
+
+static int pcurveForSurface(const EntityMap& em, int curveId, int surfaceId,
+                            bool reverse, int* out3d) {
+    if (out3d) *out3d = -1;
+    const StepEntity* sc = getEntity(em, curveId);
+    if (!sc || (sc->name != "SURFACE_CURVE" && sc->name != "SEAM_CURVE")) return -1;
+    std::vector<int> refs;
+    collectRefs(sc->args, refs);
+    if (out3d && !refs.empty()) *out3d = refs[0];
+    std::vector<int> matches;
+    for (size_t i = 1; i < refs.size(); ++i) {
+        const StepEntity* p = getEntity(em, refs[i]);
+        if (!p || p->name != "PCURVE") continue;
+        std::vector<std::string> pa = splitArgs(p->args);
+        if (pa.size() >= 2 && parseRef(pa[1]) == surfaceId) matches.push_back(refs[i]);
+    }
+    if (matches.empty()) return -1;
+    // SEAM_CURVE 对同一曲面有两条参数曲线（u=0 与 u=2π）；
+    // 环里正向/反向经过缝边时必须分别取，否则圆柱面退化成零宽。
+    if (matches.size() >= 2 && reverse) return matches[matches.size()-1];
+    return matches[0];
+}
+
+static double uvArea(const std::vector<DVec2>& p) {
+    double a = 0;
+    for (size_t i = 0; i < p.size(); ++i) {
+        const DVec2& u = p[i];
+        const DVec2& v = p[(i+1) % p.size()];
+        a += u.x * v.y - v.x * u.y;
+    }
+    return 0.5 * a;
+}
+
+static bool resolveLoopUV(const EntityMap& em, const ParamSurface& surf,
+                          int loopId, int surfaceId, const CurveCache& cache,
+                          std::vector<DVec2>& out) {
+    out.clear();
+    const StepEntity* lp = getEntity(em, loopId);
+    if (!lp) return false;
+    std::vector<std::string> la = splitArgs(lp->args);
+    if (la.size() < 2) return false;
+
+    // 旧式 POLY_LOOP：没有 PCURVE，顶点直接落在曲面上，投影到参数域即可。
+    if (lp->name == "POLY_LOOP") {
+        std::vector<int> evs;
+        if (!parseRefList(la[1], evs) || evs.size() < 3) {
+            if (std::getenv("STEP_DEBUG"))
+                std::fprintf(stderr, "STEP_DEBUG POLY_LOOP %d: evs=%d args=%s\n",
+                             loopId, (int)evs.size(), la[1].c_str());
+            return false;
+        }
+        std::vector<Vec3> pts;
+        for (size_t i = 0; i < evs.size(); ++i) {
+            const StepEntity* ev = getEntity(em, evs[i]);
+            if (!ev || ev->name != "EDGE_VERTEX") {
+                if (std::getenv("STEP_DEBUG"))
+                    std::fprintf(stderr, "STEP_DEBUG POLY_LOOP %d: ev %d 不是 EDGE_VERTEX\n", loopId, evs[i]);
+                return false;
+            }
+            std::vector<std::string> ea = splitArgs(ev->args);
+            if (ea.size() < 2) {
+                if (std::getenv("STEP_DEBUG"))
+                    std::fprintf(stderr, "STEP_DEBUG POLY_LOOP %d: ev %d 参数不足\n", loopId, evs[i]);
+                return false;
+            }
+            Vec3 p;
+            if (!resolvePoint(em, parseRef(ea[1]), p)) {
+                if (std::getenv("STEP_DEBUG"))
+                    std::fprintf(stderr, "STEP_DEBUG POLY_LOOP %d: 点 %d 解析失败\n", loopId, parseRef(ea[1]));
+                return false;
+            }
+            pts.push_back(p);
+        }
+        for (size_t i = 0; i < pts.size(); ++i) {
+            DVec2 uv = surfaceInverse(surf, pts[i], 0.0);
+            if (out.empty() || !sameUV(out.back(), uv)) out.push_back(uv);
+        }
+        // 某些简化夹具的 PLANE 法线与实际顶点平面不一致；按顶点重新拟合平面。
+        if (out.size() < 3 && pts.size() >= 3) {
+            ParamSurface fitted;
+            fitted.kind = 0;
+            fitted.o = pts[0];
+            fitted.x = normalize(pts[1] - pts[0]);
+            fitted.n = normalize(cross(pts[1] - pts[0], pts[2] - pts[0]));
+            fitted.y = normalize(cross(fitted.n, fitted.x));
+            out.clear();
+            for (size_t i = 0; i < pts.size(); ++i) {
+                DVec2 uv = surfaceInverse(fitted, pts[i], 0.0);
+                if (out.empty() || !sameUV(out.back(), uv)) out.push_back(uv);
+            }
+        }
+        if (out.size() >= 2 && sameUV(out.front(), out.back())) out.pop_back();
+        if (std::getenv("STEP_DEBUG"))
+            std::fprintf(stderr, "STEP_DEBUG POLY_LOOP %d: 得到 %d 个二维点\n", loopId, (int)out.size());
+        return out.size() >= 3;
+    }
+    if (lp->name != "EDGE_LOOP") return false;
+    std::vector<int> edges;
+    if (!parseRefList(la[1], edges) || edges.empty()) return false;
+
+    for (size_t i = 0; i < edges.size(); ++i) {
+        const StepEntity* oe = getEntity(em, edges[i]);
+        if (!oe || oe->name != "ORIENTED_EDGE") {
+            if (std::getenv("STEP_DEBUG")) std::fprintf(stderr, "STEP_DEBUG loop %d: edge %d 非 ORIENTED_EDGE\n", loopId, edges[i]);
+            return false;
+        }
+        std::vector<std::string> oa = splitArgs(oe->args);
+        if (oa.size() < 5) {
+            if (std::getenv("STEP_DEBUG")) std::fprintf(stderr, "STEP_DEBUG loop %d: ORIENTED_EDGE 参数 %d\n", loopId, (int)oa.size());
+            return false;
+        }
+        int edgeId = parseRef(oa[3]);
+        bool reverse = ext::lower(oa[4]).find('f') != std::string::npos;
+        const StepEntity* ec = getEntity(em, edgeId);
+        if (!ec || ec->name != "EDGE_CURVE") {
+            if (std::getenv("STEP_DEBUG")) std::fprintf(stderr, "STEP_DEBUG loop %d: edge %d 非 EDGE_CURVE\n", loopId, edgeId);
+            return false;
+        }
+        std::vector<std::string> ea = splitArgs(ec->args);
+        if (ea.size() < 4) {
+            if (std::getenv("STEP_DEBUG")) std::fprintf(stderr, "STEP_DEBUG loop %d: EDGE_CURVE 参数 %d\n", loopId, (int)ea.size());
+            return false;
+        }
+        Vec3 p1, p2;
+        if (!resolvePoint(em, parseRef(ea[1]), p1) || !resolvePoint(em, parseRef(ea[2]), p2)) {
+            if (std::getenv("STEP_DEBUG")) std::fprintf(stderr, "STEP_DEBUG loop %d: 端点解析失败\n", loopId);
+            return false;
+        }
+        int curveId = parseRef(ea[3]);
+        int curve3d = -1;
+        int pcurveId = pcurveForSurface(em, curveId, surfaceId, reverse, &curve3d);
+        CurveCache::const_iterator ci = cache.find(curve3d);
+        if (ci != cache.end() && ci->second.size() >= 2) {
+            // 用共享的三维点列投影到本面的参数域，保证相邻面边界完全重合
+            std::vector<Vec3> shared = ci->second;
+            if (reverse) std::reverse(shared.begin(), shared.end());
+            // 缝边在参数域里是 u=常数 的直线；反投影会把它折回同一侧，
+            // 导致圆柱面退化成零宽，因此直接用 PCURVE 给出的 u 值。
+            CurveGeom seam;
+            bool fixedU = false;
+            double fixedBase = 0.0;
+            if (pcurveId >= 0) {
+                int gid = pcurveId;
+                for (int d = 0; d < 4; ++d) {
+                    const StepEntity* pe = getEntity(em, gid);
+                    if (!pe || (pe->name != "PCURVE" && pe->name != "DEFINITIONAL_REPRESENTATION")) break;
+                    std::vector<int> rr;
+                    if (pe->name == "PCURVE") {
+                        std::vector<std::string> pa = splitArgs(pe->args);
+                        if (pa.size() >= 3) collectRefs(pa[2], rr);
+                    } else collectRefs(pe->args, rr);
+                    if (rr.empty()) break;
+                    gid = rr[0];
+                }
+                if (parseCurveGeom(em, gid, seam) && seam.kind == 0 && std::fabs(seam.dir.x) < 0.1) {
+                    fixedU = true;
+                    fixedBase = seam.origin.x;
+                }
+            }
+            for (size_t k = 0; k < shared.size(); ++k) {
+                double hint = out.empty() ? 0.0 : out.back().x;
+                DVec2 uv = surfaceInverse(surf, shared[k], hint);
+                if (fixedU) {
+                    double shift = std::floor((hint - fixedBase) / TWO_PI + 0.5);
+                    uv.x = fixedBase + shift * TWO_PI;
+                }
+                if (out.empty() || std::fabs(out.back().x-uv.x) > UV_EPS ||
+                    std::fabs(out.back().y-uv.y) > UV_EPS) out.push_back(uv);
+            }
+            continue;
+        }
+        if (pcurveId < 0) {
+            if (std::getenv("STEP_DEBUG"))
+                std::fprintf(stderr, "STEP_DEBUG loop %d: 找不到曲面 %d 的 PCURVE (edge %d)\n",
+                             loopId, surfaceId, edgeId);
+            return false;
+        }
+        std::vector<DVec2> seg;
+        // 采样始终按 EDGE_CURVE 自身方向；ORIENTED_EDGE 的 .F. 由下面的反转处理。
+        samplePcurve(em, surf, pcurveId, curve3d, p1, p2, seg);
+        if (seg.empty()) {
+            if (std::getenv("STEP_DEBUG"))
+                std::fprintf(stderr, "STEP_DEBUG loop %d: PCURVE %d 采样为空 (edge %d)\n",
+                             loopId, pcurveId, edgeId);
+            return false;
+        }
+        if (reverse) std::reverse(seg.begin(), seg.end());
+        for (size_t k = 0; k < seg.size(); ++k)
+            if (out.empty() || !sameUV(out.back(), seg[k])) out.push_back(seg[k]);
+    }
+    if (out.size() >= 2 && sameUV(out.front(), out.back())) out.pop_back();
+    // 整圆 + 缝边组成的环在参数域具有 2π 周期性；若两侧被折到同一 u，
+    // 面积会退化成 0。尝试在某个顶点后整段平移 ±2π，恢复真实矩形域。
+    if (surf.kind != 0 && out.size() > 4 && std::fabs(uvArea(out)) < 1e-6) {
+        double best = std::fabs(uvArea(out));
+        int bestAt = -1, bestSign = 0;
+        for (int s = 1; s < (int)out.size(); ++s) {
+            for (int sg = -1; sg <= 1; sg += 2) {
+                std::vector<DVec2> test = out;
+                for (int i = s; i < (int)test.size(); ++i) test[i].x += sg * TWO_PI;
+                double a = std::fabs(uvArea(test));
+                if (a > best + 1e-9) { best = a; bestAt = s; bestSign = sg; }
+            }
+        }
+        if (bestAt > 0)
+            for (int i = bestAt; i < (int)out.size(); ++i) out[i].x += bestSign * TWO_PI;
+    }
+
+    if (std::getenv("STEP_DEBUG")) {
+        std::fprintf(stderr, "STEP_DEBUG loop %d: EDGE_LOOP 得到 %d 点", loopId, (int)out.size());
+        if (!out.empty()) {
+            double minx=out[0].x,maxx=out[0].x,miny=out[0].y,maxy=out[0].y;
+            for (size_t i=1;i<out.size();++i) {
+                minx=std::min(minx,out[i].x); maxx=std::max(maxx,out[i].x);
+                miny=std::min(miny,out[i].y); maxy=std::max(maxy,out[i].y);
+            }
+            std::fprintf(stderr, " first=(%.3f,%.3f) last=(%.3f,%.3f) u=[%.3f,%.3f] v=[%.3f,%.3f]",
+                         out[0].x, out[0].y, out.back().x, out.back().y, minx,maxx,miny,maxy);
+        }
+        std::fprintf(stderr, "\n");
+    }
+    return out.size() >= 3;
+}
+
+// 旧式 POLY_LOOP 且 PLANE 法线与顶点不一致时的兜底：直接在三维三角化。
+static bool resolveLoopXYZ(const EntityMap& em, int loopId, std::vector<Vec3>& out) {
+    out.clear();
+    const StepEntity* lp = getEntity(em, loopId);
+    if (!lp || lp->name != "POLY_LOOP") return false;
+    std::vector<std::string> la = splitArgs(lp->args);
+    std::vector<int> evs;
+    if (la.size() < 2 || !parseRefList(la[1], evs) || evs.size() < 3) return false;
     for (size_t i = 0; i < evs.size(); ++i) {
         const StepEntity* ev = getEntity(em, evs[i]);
-        if (!ev || ev->name != "EDGE_VERTEX" || !stack.insert(evs[i]).second) {
-            pts.clear(); return false;
-        }
-        std::vector<std::string> a = splitArgs(ev->args);
+        if (!ev || ev->name != "EDGE_VERTEX") return false;
+        std::vector<std::string> ea = splitArgs(ev->args);
         Vec3 p;
-        bool ok = a.size() >= 2 && resolvePoint(em, parseRef(a[1]), p, stack);
-        stack.erase(evs[i]);
-        if (!ok) { pts.clear(); return false; }
-        pts.push_back(p);
+        if (ea.size() < 2 || !resolvePoint(em, parseRef(ea[1]), p)) return false;
+        if (out.empty() || length(p - out.back()) > 1e-5f) out.push_back(p);
     }
-    return !pts.empty();
+    if (out.size() >= 2 && length(out.front() - out.back()) < 1e-5f) out.pop_back();
+    return out.size() >= 3;
 }
 
-// EDGE_LOOP：ORIENTED_EDGE / EDGE_CURVE 首尾相接成环
-static bool resolveEdgeCurveChain(const EntityMap& em, const std::vector<int>& edges,
-                                  std::vector<Vec3>& pts, std::set<int>& stack) {
-    pts.clear();
-    bool have = false;
-    Vec3 cur;
-    for (size_t i = 0; i < edges.size(); ++i) {
-        const StepEntity* member = getEntity(em, edges[i]);
-        if (!member || !stack.insert(edges[i]).second) { pts.clear(); return false; }
-
-        int edgeId = -1;
-        bool reverse = false;
-        if (member->name == "EDGE_CURVE") {
-            edgeId = edges[i];
-        } else if (member->name == "ORIENTED_EDGE") {
-            std::vector<std::string> ma = splitArgs(member->args);
-            if (ma.size() >= 4) edgeId = parseRef(ma[3]);
-            if (ma.size() >= 5)
-                reverse = ext::lower(ma[4]).find('f') != std::string::npos;
-        }
-
-        Vec3 p1, p2;
-        bool ok = false;
-        const StepEntity* ec = getEntity(em, edgeId);
-        if (ec && ec->name == "EDGE_CURVE") {
-            std::vector<std::string> ea = splitArgs(ec->args);
-            if (ea.size() >= 3)
-                ok = resolvePoint(em, parseRef(ea[1]), p1, stack) &&
-                     resolvePoint(em, parseRef(ea[2]), p2, stack);
-        }
-        stack.erase(edges[i]);
-        if (!ok || !finitePoint(p1) || !finitePoint(p2)) { pts.clear(); return false; }
-        if (reverse) std::swap(p1, p2);
-
-        if (!have) { pts.push_back(p1); cur = p1; have = true; }
-        if (samePoint(cur, p1)) { pts.push_back(p2); cur = p2; }
-        else if (samePoint(cur, p2)) { pts.push_back(p1); cur = p1; }
-        else { pts.push_back(p1); pts.push_back(p2); cur = p2; }
+static double signedArea(const std::vector<DVec2>& p) {
+    double a = 0;
+    for (size_t i = 0; i < p.size(); ++i) {
+        const DVec2& u = p[i];
+        const DVec2& v = p[(i+1) % p.size()];
+        a += u.x * v.y - v.x * u.y;
     }
-    if (pts.size() >= 2 && samePoint(pts.front(), pts.back())) pts.pop_back();
-    return have;
+    return 0.5 * a;
 }
 
-static bool resolveLoopPoints(const EntityMap& em, int loopId,
-                              std::vector<Vec3>& pts, std::set<int>& stack) {
-    pts.clear();
-    if (loopId < 0 || !stack.insert(loopId).second) return false;
-    const StepEntity* lp = getEntity(em, loopId);
-    bool ok = false;
-    if (lp) {
-        std::vector<std::string> a = splitArgs(lp->args);
-        if (lp->name == "POLY_LOOP" && a.size() >= 2) {
-            std::vector<int> evs;
-            if (parseRefList(a[1], evs)) ok = resolveEdgeVertexChain(em, evs, pts, stack);
-        } else if (lp->name == "VERTEX_LOOP" && a.size() >= 2) {
-            // 退化环（单点），后续因点数不足 3 自然被跳过
-            std::vector<int> evs(1, parseRef(a[1]));
-            ok = resolveEdgeVertexChain(em, evs, pts, stack);
-        } else if (lp->name == "EDGE_LOOP" && a.size() >= 2) {
-            std::vector<int> edges;
-            if (parseRefList(a[1], edges)) ok = resolveEdgeCurveChain(em, edges, pts, stack);
-        }
+static std::vector<DVec2> bridgeHoles(std::vector<DVec2> outer,
+                                      const std::vector<std::vector<DVec2> >& holes) {
+    std::vector<DVec2> cur = outer;
+    for (size_t h = 0; h < holes.size(); ++h) {
+        const std::vector<DVec2>& hole = holes[h];
+        if (hole.size() < 3 || cur.size() < 3) continue;
+        size_t oi = 0, hi = 0;
+        double best = 1e300;
+        for (size_t i = 0; i < cur.size(); ++i)
+            for (size_t j = 0; j < hole.size(); ++j) {
+                DVec2 d = cur[i] - hole[j];
+                double dist = ddot(d, d);
+                if (dist < best) { best = dist; oi = i; hi = j; }
+            }
+        // 无重复点桥接：从 O(i+1) 绕外环一周到 O(i)，再沿孔环回到起点。
+        // 两条桥 O(i)->H(j) 与 H(j-1)->O(i+1) 分开，耳切不会跨孔连边。
+        std::vector<DVec2> next;
+        const size_t n = cur.size();
+        for (size_t k = 1; k <= n; ++k) next.push_back(cur[(oi + k) % n]);
+        for (size_t k = 0; k < hole.size(); ++k) next.push_back(hole[(hi + k) % hole.size()]);
+        cur = next;
     }
-    stack.erase(loopId);
-    if (!ok) pts.clear();
-    return ok;
+    return cur;
 }
-
-// ---------- 可选颜色 ----------
 
 static bool namedColor(const std::string& n, Vec3& c) {
     if (n == "red") c = Vec3(1, 0, 0);
@@ -362,25 +1031,33 @@ static bool namedColor(const std::string& n, Vec3& c) {
     return true;
 }
 
-// 从表现样式节点出发沿任意引用链找颜色节点（深度受限、带访问集）
+static std::string unquote(const std::string& s) {
+    std::string t = ext::trim(s);
+    if (t.size() >= 2 && t[0] == '\'' && t[t.size()-1] == '\'') t = t.substr(1, t.size()-2);
+    std::string r;
+    for (size_t i = 0; i < t.size(); ++i) {
+        if (t[i] == '\'' && i+1 < t.size() && t[i+1] == '\'') { r.push_back('\''); ++i; }
+        else r.push_back(t[i]);
+    }
+    return r;
+}
+
 static bool findColorInGraph(const EntityMap& em, int id, Vec3& color,
                              std::set<int>& visited, int depth) {
     if (depth > 16 || id < 0 || !visited.insert(id).second) return false;
     const StepEntity* e = getEntity(em, id);
     if (!e) return false;
-
     if (e->name == "COLOUR_RGB") {
         std::vector<std::string> a = splitArgs(e->args);
         if (a.size() >= 4) {
             double rgb[3];
             bool ok = true;
             for (int k = 0; k < 3; ++k) {
-                char* end = 0;
-                rgb[k] = std::strtod(a[k + 1].c_str(), &end);
-                if (end == a[k + 1].c_str() || !std::isfinite(rgb[k])) { ok = false; break; }
-                if (rgb[k] > 1.0) rgb[k] /= 255.0;   // 容忍 0..255 写法
-                if (rgb[k] < 0.0) rgb[k] = 0.0;
-                if (rgb[k] > 1.0) rgb[k] = 1.0;
+                bool good = false;
+                rgb[k] = parseDouble(a[k+1], good);
+                if (!good) { ok = false; break; }
+                if (rgb[k] > 1.0) rgb[k] /= 255.0;
+                rgb[k] = std::max(0.0, std::min(1.0, rgb[k]));
             }
             if (ok) { color = Vec3((float)rgb[0], (float)rgb[1], (float)rgb[2]); return true; }
         }
@@ -388,11 +1065,10 @@ static bool findColorInGraph(const EntityMap& em, int id, Vec3& color,
         std::vector<std::string> a = splitArgs(e->args);
         if (!a.empty() && namedColor(ext::lower(unquote(a[0])), color)) return true;
     }
-
     std::vector<int> refs;
     collectRefs(e->args, refs);
     for (size_t i = 0; i < refs.size(); ++i)
-        if (findColorInGraph(em, refs[i], color, visited, depth + 1)) return true;
+        if (findColorInGraph(em, refs[i], color, visited, depth+1)) return true;
     return false;
 }
 
@@ -416,6 +1092,12 @@ static std::map<int, Vec3> buildFaceColors(const EntityMap& em) {
     return r;
 }
 
+static bool degenerate3(const Vec3& a, const Vec3& b, const Vec3& c) {
+    float e1 = length(b-a), e2 = length(c-a);
+    float scale = std::max(1.0f, std::max(e1, e2));
+    return length(cross(b-a, c-a)) <= 1e-7f * scale * scale;
+}
+
 } // anonymous namespace
 
 bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
@@ -432,13 +1114,22 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
     }
 
     EntityMap em = scanEntities(text);
+    if (std::getenv("STEP_DEBUG")) {
+        int nFace = 0, nPlane = 0;
+        for (EntityMap::const_iterator e = em.begin(); e != em.end(); ++e) {
+            if (e->second.name == "ADVANCED_FACE") ++nFace;
+            if (e->second.name == "PLANE" || e->second.name == "CYLINDRICAL_SURFACE" ||
+                e->second.name == "CONICAL_SURFACE") ++nPlane;
+        }
+        std::fprintf(stderr, "STEP_DEBUG entities=%d faces=%d surfaces=%d\n", (int)em.size(), nFace, nPlane);
+    }
     if (em.empty()) {
-        if (err) *err = "STEP 文件中未找到实体定义：仅支持由 POLY_LOOP/EDGE_LOOP 描述的平面面片，曲面 B-rep 暂不支持";
+        if (err) *err = "STEP 文件中未找到实体定义";
         return false;
     }
 
     const std::map<int, Vec3> faceColors = buildFaceColors(em);
-
+    const CurveCache curveCache = buildCurveCache(em);
     Mesh mesh;
     std::vector<Vec3> colors;
     size_t faceCount = 0, triCount = 0;
@@ -448,66 +1139,163 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
         if (it->second.name != "ADVANCED_FACE") continue;
         if (faceCount >= MAX_FACES || triCount >= MAX_TRIANGLES) break;
         const int faceId = it->first;
+        std::vector<std::string> fa = splitArgs(it->second.args);
+        if (fa.size() < 3) continue;
+        int surfaceId = parseRef(fa[2]);
+        ParamSurface surf;
+        if (!buildSurface(em, surfaceId, surf)) {
+            if (std::getenv("STEP_DEBUG"))
+                std::fprintf(stderr, "STEP_DEBUG face %d: surface %d 无法解析 (%s)\n",
+                             faceId, surfaceId,
+                             getEntity(em, surfaceId) ? getEntity(em, surfaceId)->name.c_str() : "null");
+            continue;
+        }
 
-        std::vector<std::string> a = splitArgs(it->second.args);
-        if (a.size() < 2) continue;
         std::vector<int> bounds;
-        if (!parseRefList(a[1], bounds) || bounds.empty()) continue;
+        if (!parseRefList(fa[1], bounds) || bounds.empty()) continue;
 
-        // 优先取外环；否则取第一个能用的 bound
-        int boundId = -1;
+        // 旧夹具可能给出与顶点不一致的 PLANE 法线；这类 POLY_LOOP 直接按三维三角化。
+        bool allPoly = true;
         for (size_t b = 0; b < bounds.size(); ++b) {
             const StepEntity* be = getEntity(em, bounds[b]);
-            if (be && be->name == "FACE_OUTER_BOUND") { boundId = bounds[b]; break; }
+            if (!be) { allPoly = false; break; }
+            std::vector<std::string> ba = splitArgs(be->args);
+            const StepEntity* le = ba.size() >= 2 ? getEntity(em, parseRef(ba[1])) : 0;
+            if (!le || le->name != "POLY_LOOP") { allPoly = false; break; }
         }
-        if (boundId < 0) boundId = bounds[0];
-        const StepEntity* be = getEntity(em, boundId);
-        if (!be || (be->name != "FACE_BOUND" && be->name != "FACE_OUTER_BOUND")) continue;
-        std::vector<std::string> ba = splitArgs(be->args);
-        if (ba.size() < 2) continue;
-
-        std::set<int> stack;
-        std::vector<Vec3> pts;
-        if (!resolveLoopPoints(em, parseRef(ba[1]), pts, stack)) continue;
-
-        // 去掉连续重复点与闭合重复点；NaN/Inf 直接丢弃整个面
-        std::vector<Vec3> clean;
-        bool bad = false;
-        for (size_t i = 0; i < pts.size(); ++i) {
-            if (!finitePoint(pts[i])) { bad = true; break; }
-            if (clean.empty() || !samePoint(clean.back(), pts[i])) clean.push_back(pts[i]);
+        if (allPoly) {
+            std::vector<Vec3> best;
+            for (size_t b = 0; b < bounds.size(); ++b) {
+                const StepEntity* be = getEntity(em, bounds[b]);
+                std::vector<std::string> ba = splitArgs(be->args);
+                std::vector<Vec3> loop3;
+                if (ba.size() >= 2 && resolveLoopXYZ(em, parseRef(ba[1]), loop3) && loop3.size() > best.size())
+                    best = loop3;
+            }
+            if (!best.empty()) {
+                std::vector<int> tri3;
+                ext::triangulatePolygon(best, tri3);
+                std::map<int, Vec3>::const_iterator cc = faceColors.find(faceId);
+                bool hasC = cc != faceColors.end();
+                Vec3 col = hasC ? cc->second : Vec3(1,1,1);
+                const bool flip3 = fa.size() >= 4 && ext::lower(fa[3]).find('f') != std::string::npos;
+                for (size_t t = 0; t + 2 < tri3.size(); t += 3) {
+                    int a = tri3[t], b1 = tri3[t+1], c = tri3[t+2];
+                    if (a < 0 || b1 < 0 || c < 0 || (size_t)a >= best.size() ||
+                        (size_t)b1 >= best.size() || (size_t)c >= best.size()) continue;
+                    if (flip3) std::swap(b1, c);
+                    if (degenerate3(best[a], best[b1], best[c])) continue;
+                    uint32_t base = (uint32_t)mesh.pos.size();
+                    mesh.pos.push_back(best[a]); mesh.pos.push_back(best[b1]); mesh.pos.push_back(best[c]);
+                    mesh.idx.push_back(base); mesh.idx.push_back(base+1); mesh.idx.push_back(base+2);
+                    colors.push_back(col); colors.push_back(col); colors.push_back(col);
+                    if (hasC) usedColor = true;
+                    ++triCount;
+                }
+            }
+            continue;
         }
-        if (bad || clean.size() < 3) continue;
-        if (samePoint(clean.front(), clean.back())) clean.pop_back();
-        if (clean.size() < 3) continue;
 
+        std::vector<std::vector<DVec2> > loops;
+        for (size_t b = 0; b < bounds.size(); ++b) {
+            const StepEntity* be = getEntity(em, bounds[b]);
+            if (!be || (be->name != "FACE_BOUND" && be->name != "FACE_OUTER_BOUND")) continue;
+            std::vector<std::string> ba = splitArgs(be->args);
+            if (ba.size() < 2) continue;
+            std::vector<DVec2> loop;
+            int loopId = parseRef(ba[1]);
+            if (!resolveLoopUV(em, surf, loopId, surfaceId, curveCache, loop)) {
+                if (std::getenv("STEP_DEBUG")) {
+                    const StepEntity* le = getEntity(em, loopId);
+                    std::fprintf(stderr, "STEP_DEBUG loop %d: %s args=%s\n", loopId,
+                                 le ? le->name.c_str() : "null", le ? le->args.c_str() : "");
+                }
+            } else loops.push_back(loop);
+        }
+        if (loops.empty()) {
+            if (std::getenv("STEP_DEBUG"))
+                std::fprintf(stderr, "STEP_DEBUG face %d: 无可用环 (bounds=%d)\n",
+                             faceId, (int)bounds.size());
+            continue;
+        }
+
+        // 面积最大的环是外环，其余为孔；统一方向：外环 CCW，孔 CW
+        size_t outer = 0;
+        double outerArea = 0;
+        for (size_t i = 0; i < loops.size(); ++i) {
+            double a = std::fabs(signedArea(loops[i]));
+            if (a > outerArea) { outerArea = a; outer = i; }
+        }
+        if (outerArea < 1e-12) {
+            if (std::getenv("STEP_DEBUG"))
+                std::fprintf(stderr, "STEP_DEBUG face %d: 外环面积过小 %.6g\n", faceId, outerArea);
+            continue;
+        }
+        if (signedArea(loops[outer]) < 0) std::reverse(loops[outer].begin(), loops[outer].end());
+        std::vector<std::vector<DVec2> > holes;
+        for (size_t i = 0; i < loops.size(); ++i) {
+            if (i == outer) continue;
+            if (signedArea(loops[i]) > 0) std::reverse(loops[i].begin(), loops[i].end());
+            holes.push_back(loops[i]);
+        }
+        std::vector<DVec2> poly = bridgeHoles(loops[outer], holes);
+        if (std::getenv("STEP_DEBUG") && !holes.empty()) {
+            std::fprintf(stderr, "STEP_DEBUG face %d: outer=%d area=%.3f holes=%d",
+                         faceId, (int)loops[outer].size(), signedArea(loops[outer]), (int)holes.size());
+            for (size_t h = 0; h < holes.size(); ++h)
+                std::fprintf(stderr, " [h%d n=%d area=%.3f]", (int)h, (int)holes[h].size(), signedArea(holes[h]));
+            std::fprintf(stderr, " poly=%d area=%.3f\n", (int)poly.size(), signedArea(poly));
+        }
+        if (signedArea(poly) < 0) std::reverse(poly.begin(), poly.end());
+        if (poly.size() < 3) continue;
+
+        std::vector<Vec3> pv(poly.size());
+        for (size_t i = 0; i < poly.size(); ++i) pv[i] = Vec3((float)poly[i].x, (float)poly[i].y, 0.0f);
         std::vector<int> tri;
-        ext::triangulatePolygon(clean, tri);
+        ext::triangulatePolygon(pv, tri);
+        if (std::getenv("STEP_DEBUG") && !holes.empty()) {
+            double sum = 0;
+            for (size_t q = 0; q + 2 < tri.size(); q += 3) {
+                const DVec2& a = poly[tri[q]];
+                const DVec2& b = poly[tri[q+1]];
+                const DVec2& c = poly[tri[q+2]];
+                sum += ((b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x)) * 0.5;
+            }
+            std::fprintf(stderr, "STEP_DEBUG face %d: triangles=%d 面积和=%.3f\n",
+                         faceId, (int)(tri.size()/3), sum);
+        }
         if (tri.size() < 3 || tri.size() % 3 != 0) continue;
-        bool badTri = false;
-        for (size_t t = 0; t < tri.size(); ++t)
-            if (tri[t] < 0 || (size_t)tri[t] >= clean.size()) { badTri = true; break; }
-        if (badTri) continue;
 
         std::map<int, Vec3>::const_iterator ci = faceColors.find(faceId);
         const bool hasColor = ci != faceColors.end();
-        const Vec3 faceCol = hasColor ? ci->second : Vec3(1, 1, 1);
+        const Vec3 faceCol = hasColor ? ci->second : Vec3(1,1,1);
+        const bool flip = ext::lower(fa[3]).find('f') != std::string::npos;
         bool added = false;
+        double faceVol = 0.0;
 
-        for (size_t t = 0; t < tri.size(); t += 3) {
+        for (size_t t = 0; t + 2 < tri.size(); t += 3) {
             if (triCount >= MAX_TRIANGLES) break;
-            const Vec3& p0 = clean[tri[t]];
-            const Vec3& p1 = clean[tri[t + 1]];
-            const Vec3& p2 = clean[tri[t + 2]];
-            if (degenerateTri(p0, p1, p2)) continue;
+            int i0 = tri[t], i1 = tri[t+1], i2 = tri[t+2];
+            if (i0 < 0 || i1 < 0 || i2 < 0 ||
+                (size_t)i0 >= poly.size() || (size_t)i1 >= poly.size() || (size_t)i2 >= poly.size()) continue;
+            double area2 = (poly[i1].x-poly[i0].x)*(poly[i2].y-poly[i0].y)
+                         - (poly[i1].y-poly[i0].y)*(poly[i2].x-poly[i0].x);
+            if (std::fabs(area2) < 1e-12) continue;   // 桥接产生的退化三角形
+            if (area2 < 0) std::swap(i1, i2);
+            if (flip) std::swap(i1, i2);
+            Vec3 p0 = surfacePoint(surf, poly[i0]);
+            Vec3 p1 = surfacePoint(surf, poly[i1]);
+            Vec3 p2 = surfacePoint(surf, poly[i2]);
+            if (degenerate3(p0, p1, p2)) continue;
+            faceVol += dot(p0, cross(p1, p2)) / 6.0;
             if (mesh.pos.size() > 0xFFFFFFFFull - 3) break;
             uint32_t base = (uint32_t)mesh.pos.size();
             mesh.pos.push_back(p0);
             mesh.pos.push_back(p1);
             mesh.pos.push_back(p2);
             mesh.idx.push_back(base);
-            mesh.idx.push_back(base + 1);
-            mesh.idx.push_back(base + 2);
+            mesh.idx.push_back(base+1);
+            mesh.idx.push_back(base+2);
             colors.push_back(faceCol);
             colors.push_back(faceCol);
             colors.push_back(faceCol);
@@ -515,14 +1303,16 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
             ++triCount;
             added = true;
         }
+        if (std::getenv("STEP_DEBUG"))
+            std::fprintf(stderr, "STEP_DEBUG face %d surface=%d loops=%d tri=%d vol=%.4f flag=%s\n",
+                         faceId, surfaceId, (int)loops.size(), (int)(tri.size()/3), faceVol, fa[3].c_str());
         if (added) ++faceCount;
     }
 
     if (mesh.pos.empty()) {
-        if (err) *err = "STEP 导入失败：仅支持由 POLY_LOOP/EDGE_LOOP 描述的平面面片，曲面 B-rep 暂不支持（未找到可三角化的平面面）";
+        if (err) *err = "STEP 导入失败：未找到可三角化的曲面（支持 PLANE/CYLINDRICAL_SURFACE/CONICAL_SURFACE）";
         return false;
     }
-
     if (usedColor) mesh.col = colors;
     mesh.computeNormals();
     out = mesh;
