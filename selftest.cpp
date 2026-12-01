@@ -810,6 +810,16 @@ int main() {
                 minCentroidR = std::min(minCentroidR, std::sqrt(mid.x*mid.x + mid.y*mid.y));
             }
             ok(minCentroidR > 1.45f, "STEP 孔壁没有退化成指向轴心的锥形扇面");
+            int boreWall = 0;
+            for (size_t i = 0; i < nut.idx.size(); i += 3) {
+                Vec3 a=nut.pos[nut.idx[i]], b=nut.pos[nut.idx[i+1]], c=nut.pos[nut.idx[i+2]];
+                Vec3 mid=(a+b+c)*(1.0f/3.0f);
+                float rr=std::sqrt(mid.x*mid.x+mid.y*mid.y);
+                Vec3 n=normalize(cross(b-a,c-a));
+                if (rr>1.45f && rr<1.55f && std::fabs(n.z)<0.3f) ++boreWall;
+            }
+            std::printf("    孔壁三角形=%d\n", boreWall);
+            ok(boreWall > 40, "STEP 圆柱孔壁实际生成了足够三角形");
         }
     }
 

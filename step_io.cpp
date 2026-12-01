@@ -1219,6 +1219,54 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
             continue;
         }
 
+        // 圆柱侧面在参数域是矩形（整圆边 + 缝边），UV 耳切容易退化成 0/3 面。
+        // 参考 OCCT BRepMesh：直接按参数域网格生成三角形，绕序由面朝向决定。
+        if (surf.kind == 1 && loops.size() == 1) {
+            double uMin=1e30,uMax=-1e30,vMin=1e30,vMax=-1e30;
+            for (size_t i=0;i<loops[0].size();++i) {
+                uMin=std::min(uMin,loops[0][i].x); uMax=std::max(uMax,loops[0][i].x);
+                vMin=std::min(vMin,loops[0][i].y); vMax=std::max(vMax,loops[0][i].y);
+            }
+            double uSpan=uMax-uMin, vSpan=vMax-vMin;
+            if (uSpan > 5.8 && uSpan < 7.0 && vSpan > 0.1) {
+                int nu=(int)std::ceil(uSpan/0.09);
+                nu=std::max(32,std::min(nu,128));
+                int nv=std::max(1,(int)std::ceil(vSpan/0.4));
+                nv=std::min(nv,12);
+                const bool flip = fa.size()>=4 && ext::lower(fa[3]).find('f')!=std::string::npos;
+                std::map<int,Vec3>::const_iterator cc=faceColors.find(faceId);
+                bool hasC=cc!=faceColors.end();
+                Vec3 col=hasC?cc->second:Vec3(1,1,1);
+                for (int iu=0; iu<nu; ++iu) {
+                    double u0=uMin+uSpan*(double)iu/(double)nu;
+                    double u1=uMin+uSpan*(double)(iu+1)/(double)nu;
+                    for (int iv=0; iv<nv; ++iv) {
+                        double v0=vMin+vSpan*(double)iv/(double)nv;
+                        double v1=vMin+vSpan*(double)(iv+1)/(double)nv;
+                        Vec3 a=surfacePoint(surf,DVec2(u0,v0));
+                        Vec3 b=surfacePoint(surf,DVec2(u1,v0));
+                        Vec3 c=surfacePoint(surf,DVec2(u1,v1));
+                        Vec3 d=surfacePoint(surf,DVec2(u0,v1));
+                        Vec3 quads[2][3];
+                        if (flip) { quads[0][0]=a; quads[0][1]=c; quads[0][2]=b;
+                                    quads[1][0]=a; quads[1][1]=d; quads[1][2]=c; }
+                        else      { quads[0][0]=a; quads[0][1]=b; quads[0][2]=c;
+                                    quads[1][0]=a; quads[1][1]=c; quads[1][2]=d; }
+                        for (int q=0;q<2;++q) {
+                            if (degenerate3(quads[q][0],quads[q][1],quads[q][2])) continue;
+                            uint32_t base=(uint32_t)mesh.pos.size();
+                            for (int k=0;k<3;++k) mesh.pos.push_back(quads[q][k]);
+                            mesh.idx.push_back(base); mesh.idx.push_back(base+1); mesh.idx.push_back(base+2);
+                            colors.push_back(col); colors.push_back(col); colors.push_back(col);
+                            if (hasC) usedColor=true;
+                            ++triCount;
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+
         // 面积最大的环是外环，其余为孔；统一方向：外环 CCW，孔 CW
         size_t outer = 0;
         double outerArea = 0;

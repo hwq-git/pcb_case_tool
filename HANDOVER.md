@@ -2,7 +2,7 @@
 
 > **用途**：`dev/3d-slicing` 分支的接手入口，读完本文再动手；完整历史、踩坑与文件索引见 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)。
 > **分支**：`dev/3d-slicing`，从 `dev/next-stage` 的 `f1ef23f` 切出；本轮新增 3D 打印切片功能。
-> **更新时间**：2026-12-01（修复 STEP 孔壁锥化，参考 assimp/tinygltf/IfcOpenShell 补齐格式细节；自检扩到 191 项）。
+> **更新时间**：2026-12-01（修复 STEP 孔壁锥化并补齐圆柱孔壁网格，参考 assimp/tinygltf/IfcOpenShell 补齐格式细节；自检扩到 192 项）。
 
 ---
 
@@ -52,15 +52,15 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片�
 1. **必须 `./run.sh` 启动**：直接双击 exe 会走 ZINK/Vulkan 后端，窗口创建失败或黑屏。
 2. **编译前关掉正在运行的 `pcb_case.exe`**：exe 被占用时复制失败，会一直跑旧版本。
 3. `build_mingw.sh` 开头 `rm -rf build`：临时脚本放项目根目录，别放 build/。
-4. 构建脚本在复制 exe 前跑 `selftest.exe`（**191 项**），失败即中断、exe 不更新——这是设计不是故障。
+4. 构建脚本在复制 exe 前跑 `selftest.exe`（**192 项**），失败即中断、exe 不更新——这是设计不是故障。
 5. ImGui 后端**不能调用 `glfwSet*Callback`**（本机 `glfw3.dll` 会段错误）；事件从 `main.cpp` 回调显式转发给 `UiPanel::onKey/onChar/onMouse/onCursor/onScroll`。传给 `UiPanel::init` 的必须是 `GLFWwindow*`，不是 HWND。
 
 ---
 
 ## 4. 验证状态
 
-- `build_mingw.sh` 编译通过；`selftest` **191 通过 / 0 失败**（原 182 项 + 格式细节专项 9 项）。
-- 关闭 ImGui 的降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已用本轮代码重建，191 项自检全过、exe 正常生成；切片、蒙皮与贴图都不依赖 ImGui，快捷键与导出在无面板构建下同样可用。
+- `build_mingw.sh` 编译通过；`selftest` **192 通过 / 0 失败**（原 182 项 + 格式/孔壁专项 10 项）。
+- 关闭 ImGui 的降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已用本轮代码重建，192 项自检全过、exe 正常生成；切片、蒙皮与贴图都不依赖 ImGui，快捷键与导出在无面板构建下同样可用。
 - GUI 实拍：`gui_shots_new/shot_imgui.png`、`shot_imgui_closed.png`、`shot_formats.png`（上一轮）。
 - 切片实拍：`gui_shots_slice/shot_slice.png`（状态栏「切片 54/107 层」，模型腰部橙色/蓝色轮廓）、`shot_slice_next.png`、`shot_slice_off.png`、`shot_slice_export.png`（三种格式均导出成功）、`shot_slice_imgui.png`（面板顶部切片参数区）。
 - 蒙皮实拍：`gui_shots_skin/shot_gltf.png`、`shot_glb.png`（角色与伞清晰可见）。
@@ -94,7 +94,7 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片�
 2. 凹轮廓支持：按 even-odd 多区间生成实心段（不要为此引入 CSG 库）。
 3. glTF 扩展：读外部 `.bin` 的多 buffer、法线/粗糙度/自发光贴图（基础色贴图已支持）。
 4. ImGui 面板增加「保存当前参数到新 ini」按钮（当前只应用内存，不写回 ini）。
-5. ~~用 `-DPCB_ENABLE_IMGUI=OFF` 重跑自检~~ ✅ 已完成，191 项全绿。
+5. ~~用 `-DPCB_ENABLE_IMGUI=OFF` 重跑自检~~ ✅ 已完成，192 项全绿。
 6. glTF 动画姿势（贴图已支持基础色；动画仍只还原静止姿态）。
 
 **接手前必读**：`PROJECT_STATUS.md` 第 1 节（不要重启的方向）与第 5 节（踩过的坑）；几何改动后必须跑 `selftest` 的绕序检查。
@@ -118,7 +118,7 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui   # 切片�
 | `case_builder.h/cpp` | 配置解析（含颜色）、轮廓开孔、5 种形状、分件生成 |
 | `hud.h/cpp` / `file_dialog.h/cpp` | GDI 文字 HUD / Windows 原生文件对话框 |
 | `slicer.h/cpp` | 3D 切片引擎：三角-平面求交、轮廓缝合/共线化简、外壳偏移、光栅填充、G-code/SVG/DXF，含 `slice_*` ini 解析 |
-| `selftest.cpp` / `gui_capture.py` | 191 项无头自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项）/ GUI 实拍脚本（含 `user_texture` 场景） |
+| `selftest.cpp` / `gui_capture.py` | 192 项无头自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项）/ GUI 实拍脚本（含 `user_texture` 场景） |
 | `demo_model.ply/.off/.glb/.gltf` | 同一模型的四种新格式演示文件 |
 | `test_texture.obj/.mtl/.png` | OBJ `map_Kd` + glTF 外部贴图共用的四色棋盘测试资源 |
 | `config*.ini` | 默认与示例配置（含 `config_colors.ini`） |
