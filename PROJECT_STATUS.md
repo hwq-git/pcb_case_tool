@@ -465,6 +465,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `b8b5651` | 按 OCCT 面网格思路补齐圆柱孔壁，新增 1 项孔壁专项自检（192 项） |
 | `cb006a6` | STEP 跨接缝圆锥面 u 展开修复 + 背面缺面断言 + `step_back` 实拍场景（193 项） |
 | `ceae0b5` | 文档同步；随后 Release v1.0.1（补全两个包的 DLL 依赖闭包） |
+| `24f17ae`（dev 分支） | USD 导出（USDA/USDZ）+ CRC32/ZIP Store 写出 + 网格保边界简化/角度法线/补洞 + 13 项专项断言（206 项） |
 
 ---
 

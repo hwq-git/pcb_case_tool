@@ -1,7 +1,7 @@
 # PCB Case Tool — 接手文档
 
 > **用途**：新分支 / 新会话的接手入口。读完本文再动手；完整历史、踩坑与文件索引见 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)。
-> **当前分支**：`dev/vdb-usd-mesh-opt`（从 `main` / `ceae0b5` 新建，含 USD 导出与网格处理改进，尚未提交）；`main` 已推送 origin：`https://github.com/hwq-git/pcb_case_tool`。
+> **当前分支**：`dev/vdb-usd-mesh-opt`，HEAD `24f17ae`（从 `main` / `ceae0b5` 新建，含 USD 导出与网格处理改进，未推送）；`main` 已推送 origin：`https://github.com/hwq-git/pcb_case_tool`。
 > **发布时间**：2026-12-01，Release `v1.0.0`（硬件加速版 + 软件渲染版）。
 > **更新时间**：2026-12-02（分支 `dev/vdb-usd-mesh-opt`：USD 导出 + 网格简化/法线/补洞改进，206 项自检；Release v1.0.1）。
 
