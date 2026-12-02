@@ -1,7 +1,7 @@
 # PCB Case Tool — 接手文档
 
 > **用途**：新分支 / 新会话的接手入口。读完本文再动手；完整历史、踩坑与文件索引见 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)。
-> **分支**：`main`，HEAD `b7dddc5`，已推送到 GitHub：`https://github.com/hwq-git/pcb_case_tool`（origin）。
+> **分支**：`main`，本地 HEAD `cb006a6`（在已推送的 `9e42d62` 之后追加跨接缝圆锥面缺面修复，待用户本地推送）；远端：`https://github.com/hwq-git/pcb_case_tool`（origin）。
 > **发布时间**：2026-12-01，Release `v1.0.0`（硬件加速版 + 软件渲染版）。
 > **更新时间**：2026-12-02（STEP 跨接缝圆锥面缺面修复、193 项自检、背面实拍；Release v1.0.0）。
 
@@ -38,7 +38,7 @@
 
 ## 3. Git / Release 状态
 
-- 远端：`origin https://github.com/hwq-git/pcb_case_tool.git`，`main` 已推送到 `b7dddc5`。
+- 远端：`origin https://github.com/hwq-git/pcb_case_tool.git`，`main` 已推送到 `9e42d62`；本地 `cb006a6`（STEP 跨接缝缺面修复）待用户本地推送。
 - Release：**v1.0.0** — https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.0
   - `pcb_case_tool_gpu_v1.0.0.zip`（硬件加速版）：不附带 Mesa `opengl32.dll`，使用系统 OpenGL 3.3 Core。
   - `pcb_case_tool_software_v1.0.0.zip`（软件渲染版）：附带 Mesa `opengl32.dll`，强制 `GALLIUM_DRIVER=llvmpipe`，适合无独显 / 远程桌面 / 老核显。
