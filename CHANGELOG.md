@@ -5,6 +5,16 @@
 
 ---
 
+## 本轮：Release v1.0.2（2026-12-02）
+
+**范围**：把 `dev/vdb-usd-mesh-opt` 的改动（USD 导出、保边界简化/角度法线/补洞、`full_check.py`）随两个安装包一起发布。`main` 已快进合并并推送。
+
+- 两个 zip 的 `pcb_case.exe` 替换为 206 项自检通过的最新构建；DLL 依赖闭包重新扫描，GPU 6 个 / Software 18 个，缺失均为 0。
+- README 更新为 v1.0.2，列出 USDA/USD/USDZ 导出与网格处理新增能力。
+- 链接：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
+
+---
+
 ## 本轮：USD 导出与网格处理改进（2026-12-02，分支 `dev/vdb-usd-mesh-opt`）
 
 **背景**：按用户要求阅读 OpenVDB / OpenUSD 规范与 MeshLab / meshoptimizer / Fast Quadric Mesh Simplification 算法，检查支持面并尽可能补导出、优化网格处理。自检 **193 → 206** 项。

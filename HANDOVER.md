@@ -3,7 +3,7 @@
 > **用途**：新分支 / 新会话的接手入口。读完本文再动手；完整历史、踩坑与文件索引见 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)。
 > **分支**：`main`，已快进合并 `dev/vdb-usd-mesh-opt`（USD 导出 + 网格处理改进 + `full_check.py`，206 项自检）；远端：`https://github.com/hwq-git/pcb_case_tool`（origin）。
 > **发布时间**：2026-12-01，Release `v1.0.0`（硬件加速版 + 软件渲染版）。
-> **更新时间**：2026-12-02（分支 `dev/vdb-usd-mesh-opt`：USD 导出 + 网格简化/法线/补洞改进，206 项自检；Release v1.0.1）。
+> **更新时间**：2026-12-02（USD 导出 + 网格简化/法线/补洞 + full_check.py 已并入 main，206 项自检；Release v1.0.2）。
 
 ---
 
@@ -39,7 +39,8 @@
 ## 3. Git / Release 状态
 
 - 远端：`origin https://github.com/hwq-git/pcb_case_tool.git`，`main` 已推送到 `ceae0b5`（含 STEP 跨接缝缺面修复）。
-- 最新 Release：**v1.0.1** — https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.1（GPU 2.3 MB / Software 53.8 MB，均补全 DLL 依赖；软件版含 Mesa 全链，无 MSYS2 也能启动）。
+- 最新 Release：**v1.0.2** — https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2（GPU 2.3 MB / Software 53.8 MB，含 USD 导出与网格处理改进，DLL 依赖完整）。
+- 历史 Release：**v1.0.1** — https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.1（仅依赖补全，不含 USD 导出）。
 - 历史 Release：**v1.0.0** — https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.0
   - `pcb_case_tool_gpu_v1.0.0.zip`（硬件加速版）：不附带 Mesa `opengl32.dll`，使用系统 OpenGL 3.3 Core。
   - `pcb_case_tool_software_v1.0.0.zip`（软件渲染版）：附带 Mesa `opengl32.dll`，强制 `GALLIUM_DRIVER=llvmpipe`，适合无独显 / 远程桌面 / 老核显。
