@@ -4,7 +4,7 @@
 **读取支持 12 种格式**：STL / OBJ / PLY / OFF / glTF(.gltf) / GLB / **FBX / DAE / STEP(STP) / USDZ / USDA / USD / VDB**（FBX / DAE / STEP / VDB 只读导入）；**导出支持 9 种**：前六种 + USDA / USD / USDZ。查看时可显示 glTF 与 OBJ+MTL 的**基础色贴图**，也可把图片文件与模型一起打开作为贴图。
 内置 5 种形状预设：矩形 PCB 外壳、球体、椭球体、键盘按钮、带开孔平板（笔记本 A/B/C/D 面）。
 
-**现成下载**：[GitHub Release v1.0.0](https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.0) 提供 [硬件加速版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.0/pcb_case_tool_gpu_v1.0.0.zip) 与 [软件渲染版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.0/pcb_case_tool_software_v1.0.0.zip) 两个 zip，解压即用。
+**现成下载**：[GitHub Release v1.0.2](https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2) 提供 [硬件加速版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.2/pcb_case_tool_gpu_v1.0.2.zip) 与 [软件渲染版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.2/pcb_case_tool_software_v1.0.2.zip) 两个 zip，解压即用（依赖已补全，软件版无需安装 MSYS2）。
 
 - 窗口内自带状态栏与消息历史，不开控制台也能看到加载结果、报错和导出结果（按 **H** 看窗口内帮助）。
 - 侧壁与平板支持**矩形 / 圆形 / 椭圆 / 任意多边形**开孔，不依赖 CSG 库。
@@ -230,7 +230,7 @@ python full_check.py --quick          # 跳过 GUI 场景，只跑自检 + 资�
 
 ```
 main.cpp              渲染循环、轨道相机、交互与快捷键（加载/导出已拆出）
-mesh_io.h/cpp         12 种读取 / 6 种写出的统一分派、文件对话框过滤器
+mesh_io.h/cpp         12 种读取 / 9 种写出的统一分派、文件对话框过滤器
 mesh_formats.h        PLY / OFF / glTF / GLB 接口声明
 ext_formats.h         FBX / DAE / STEP / VDB 只读 + USDZ/USDA 读写接口声明
 ext_common.cpp        zlib 解压、ZIP 读取、轻量 XML 解析、多边形三角化
@@ -246,18 +246,19 @@ ui_panel.h/cpp        ImGui 参数面板（可关闭，关闭后为 no-op）
 third_party/imgui/    vendored ImGui v1.90.9（MIT，GLFW + OpenGL3 后端）
 hud.h/cpp             窗口内状态栏 / 消息历史 / 帮助面板（GDI 文字纹理）
 file_dialog.h/cpp     Windows 原生打开 / 另存为对话框（UTF-8 路径）
-mesh.h/cpp            网格结构（含 UV/贴图）、几何图元、STL/OBJ 读写、简化
+mesh.h/cpp            网格结构（含 UV/贴图）、几何图元、STL/OBJ 读写、保边界简化/角度法线/补洞
 texture_io.h/cpp      图片解码（vendored stb_image）与独立贴图应用
 third_party/stb/      vendored stb_image v2.34（public domain）
 case_builder.h/cpp    配置解析、轮廓开孔、五种形状、分件生成
 slicer.h/cpp          3D 切片引擎：三角-平面求交、轮廓缝合、外壳偏移、填充、G-code/SVG/DXF
 math3d.h              Vec3 / Mat4（复用自黑洞项目）
 selftest.cpp          206 项无头回归自检（纳入构建，含切片/蒙皮/贴图/新格式/STEP 接缝/USD 导出/网格处理专项）
-gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL）
+gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL，18 个场景）
+full_check.py         全功能 + 资源占用检测，产出 test_reports/<时间戳>/report.md
 demo_model.*          同一模型的 PLY / OFF / glTF / GLB 四份演示文件
 config*.ini           默认配置与各种示例
 TUTORIAL.md           配置预设与建模教程
 CHANGELOG.md          本轮改动变更说明（含 ImGui 源码清单与踩坑，便于团队同步）
 PROJECT_STATUS.md     完整状态与踩坑记录
-HANDOVER.md           新分支接手入口摘要
+HANDOVER.md           main 分支接手入口摘要（新会话先读）
 ```

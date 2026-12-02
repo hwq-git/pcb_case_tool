@@ -389,7 +389,7 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 - 圆/椭圆孔是 `seg` 段**正多边形近似**，不是数学圆弧曲面；分段墙在相邻条带间仍有少量共面/内部重叠面，介意需 Meshmixer / Netfabb 修复
 - `keycap` 是四棱台近似，**无圆角、无碗形顶面**
 - 安装柱只能是固定圆柱 / 圆环柱，不支持异形
-- 查看器**不编辑导入的网格**：无选择、无变换、无网格修复、无测量
+- 查看器**UI 不编辑导入的网格**：无选择、无变换、无测量；`fillMeshHoles` / `computeNormalsAngleWeighted` 目前是无头 API，补洞默认不调用、未接 UI 按钮
 - 渲染是单方向光 Blinn-Phong：**支持顶点色 / MTL `Kd` / PLY uchar 颜色 / COFF / glTF `COLOR_0` / 基础色贴图（glTF 与 OBJ MTL）；不支持法线贴图 / 完整 MTL 材质**；STL 无颜色信息
 - glTF 读取只处理三角形列表（mode=4）；**骨骼只还原静止姿态，不播动画、不做逐帧变形**；贴图只显示基础色，不读法线/粗糙度/自发光贴图 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）
 - 简化阈值默认 40000，现为 `ModelManager` 构造参数（`main.cpp` 传入），不再硬编码在 `main.cpp`；简化结果**仅用于显示**。
@@ -443,6 +443,10 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 | PLY 载入报「面索引类型无法识别」 | 头部 `property list uchar int vertex_indices` 解析时把 `uchar` 当成属性名，`int` 当成计数类型 | `t=="list"` 时，`a` 是计数类型、下一 token 才是索引类型 |
 | glTF data URI 载入报 JSON 解析失败，位置在 `"bufferViews"` 前 | `saveGLTF` 替换 buffers 对象时多写了一个 `]` | 替换到 `}` 为止，保留原有的 `]` 关闭数组 |
 | 小模型简化测试失败 | `simplifyMesh` 最小体素网格为 8，低面数模型聚类后不会降面 | 自检改用生成的椭球（>20 面）验证「显示简化 / 导出原始」分离 |
+| 简化后颜色取错 | `simplifyMesh` 把体素簇 ID 当原始顶点索引取 `src.col` | 改为取原三角形 3 个顶点色均值，自检用「1000+顶点索引」色值区分 |
+| 四边形孔只补出一个三角形 | 补洞环遍历时闭合边没有计入 `loop`，4 边环被当成 3 边 | 闭合边也 push 到 loop 后再耳切；补洞后开放边必须归零 |
+| USDZ 导入端报 ZIP 结构错误 | local header 数据起点未按 64 字节对齐；用 Deflate 也不合规 | 写 Store ZIP，用 local extra field 补齐到 64 字节，USDA 作第一条目 |
+| `git push` 一直 TLS 握手失败 | 本机 schannel 与 OpenSSL/HTTP2 组合不稳定 | `git -c http.version=HTTP/1.1 -c http.sslBackend=openssl push <token-url> main`；用 GitHub API 核验远端 SHA |
 
 **排查思路上最有价值的两条**：
 1. 路径编码问题用**对照实验**定位：同一文件 UTF-8 中文路径失败 / 复制到英文路径成功 → 与解析器无关。
@@ -477,7 +481,11 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 | `b8b5651` | 按 OCCT 面网格思路补齐圆柱孔壁，新增 1 项孔壁专项自检（192 项） |
 | `cb006a6` | STEP 跨接缝圆锥面 u 展开修复 + 背面缺面断言 + `step_back` 实拍场景（193 项） |
 | `ceae0b5` | 文档同步；随后 Release v1.0.1（补全两个包的 DLL 依赖闭包） |
-| `24f17ae`（dev 分支） | USD 导出（USDA/USDZ）+ CRC32/ZIP Store 写出 + 网格保边界简化/角度法线/补洞 + 13 项专项断言（206 项） |
+| `24f17ae` | USD 导出（USDA/USDZ）+ CRC32/ZIP Store 写出 + 网格保边界简化/角度法线/补洞 + 13 项专项断言（206 项），原 dev 分支已并入 main |
+| `75883d7` | dev 分支文档同步提交哈希 |
+| `8509676` | `full_check.py`：206 项自检 + 18 GUI 场景 + CPU/RSS/句柄采样，自动产出检测报告 |
+| `1054d84` | dev 分支合并到 main 后的文档同步 |
+| `22bd51f` | Release v1.0.2 文档同步；两个包重编译并发布（依赖扫描缺失为 0） |
 
 ---
 
@@ -489,6 +497,7 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 - **拖放模拟**：`PostMessageW(WM_DROPFILES=0x0233)` + `GlobalAlloc/GlobalLock`；ctypes 必须显式设 `restype/argtypes` 为 `c_void_p`，否则 64 位句柄被截断。
 - **射线验证开孔**：Möller–Trumbore 求交，检查孔中心处厚度区间内无面、非开孔区有面（比肉眼看截图可靠）。
 - **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 206 项）；也可单独跑 `./build/selftest.exe`。
+- **全功能 + 资源检测**：`python full_check.py`（或 `--quick` 跳过 GUI）跑自检、18 个 GUI 场景与三类负载采样，报告落在 `test_reports/<时间戳>/report.md`；资源数据来自 Psapi/kernel32，不依赖 psutil。
 - **蒙皮可见性验证**：合成带骨骼 glTF 断言关节矩阵生效且不重复施加节点变换；真实角色用 GUI 实拍确认（只看 HUD 面数不够 —— 顶点在绑定空间时面数照样正确）。
 - **切片正确性验证**：无头切片盒体 / 圆管 / 球体，断言层数、轮廓闭合、even-odd 内孔不填充；G-code 断言指令齐全 + E 单调递增；`buildGCode` 不写文件便于直接比对字符串。
 - **截图轮廓看不见时**：别急着改代码，先用 Python 解 PNG（zlib + 扫线）统计暖色像素或对比开关前后截图的差异字节数——本轮实际颜色是 RGB 237/201/95，肉眼淡但确实渲染了；同时确认截图时机在切片完成之后。
@@ -513,7 +522,7 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 | 文件 | 作用 |
 |---|---|
 | `main.cpp` | 渲染循环、轨道相机、交互快捷键、GLFW 事件转发（加载/导出已拆出） |
-| `mesh_io.h/cpp` | 12 格式读取 / 6 格式写出的统一分派、文件对话框过滤器文本 |
+| `mesh_io.h/cpp` | 12 格式读取 / 9 格式写出的统一分派、文件对话框过滤器文本 |
 | `mesh_formats.h` / `ply_off_io.cpp` / `gltf_io.cpp` | PLY / OFF / glTF 2.0 / GLB 读写（无第三方几何库） |
 | `ext_formats.h` / `ext_common.cpp` | 五种新格式接口（USD 可读写）、zlib 解压 / ZIP 读写 / CRC32 / XML / 三角化公共底座 |
 | `fbx_io.cpp` / `dae_io.cpp` / `step_io.cpp` / `usdz_io.cpp` / `vdb_io.cpp` | FBX / COLLADA / STEP / OpenVDB 只读解析；USDZ-USDA 读写 |
@@ -525,12 +534,13 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 | `third_party/imgui/` | vendored ImGui v1.90.9 + GLFW/OpenGL3 后端 + MIT 许可 |
 | `hud.h/cpp` | 窗口内状态栏 / 消息历史 / 帮助面板（GDI 文字纹理 + GL overlay） |
 | `file_dialog.h/cpp` | Windows 原生打开 / 另存为对话框（UTF-8 ↔ UTF-16） |
-| `mesh.h/cpp` | 网格结构（含可选 `col`）、几何图元、STL/OBJ 读写（顶点色 + MTL Kd）、简化 |
+| `mesh.h/cpp` | 网格结构（含可选 `col`）、几何图元、STL/OBJ 读写（顶点色 + MTL Kd）、保边界简化 / 角度法线 / 显式补洞 |
 | `case_builder.h/cpp` | 配置解析（含 5 个颜色字段）、轮廓开孔、外壳与 5 种形状生成、分件生成 |
 | `math3d.h` | `Vec3` / `Mat4`（复用自 `blackhole_simulation`） |
 | `slicer.h/cpp` | 3D 切片引擎（三角-平面求交 / 轮廓缝合 / 外壳偏移 / 填充 / G-code·SVG·DXF / ini 解析） |
 | `selftest.cpp` | 206 项无头回归自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项 + 4 项 STEP B-rep + 11 项格式/孔壁/接缝专项 + 16 项 USD 导出/网格处理专项，纳入 CMake 与构建脚本） |
-| `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图） |
+| `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图），18 个场景 |
+| `full_check.py` | 全功能 + 资源占用检测脚本，产出 `test_reports/<时间戳>/report.md`；目录已 `.gitignore` |
 | `demo_model.ply/.off/.glb/.gltf` | 同一模型的四种新格式演示文件 |
 | `config.ini` / `config_*.ini` | 默认配置 + 示例（含 `config_round_cutout/slot.ini`、`config_colors.ini`） |
 | `README.md` | 快速开始、操作、配置、颜色渲染、实现要点、已知限制 |
@@ -541,4 +551,5 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 | `preview_color.png` | 颜色渲染预览（MTL 彩色钻石） |
 | `build_mingw.sh` / `run.sh` | 构建 / 运行脚本 |
 | `PROJECT_STATUS.md` | 本文件（完整状态与踩坑） |
-| `HANDOVER.md` | 新分支 `dev/3d-slicing` 的接手入口摘要 |
+| `HANDOVER.md` | `main` 分支的接手入口摘要（新会话先读本文） |
+| `release/` / `test_reports/` | 本地发布包 / 检测报告，均已 `.gitignore`，不入库 |
