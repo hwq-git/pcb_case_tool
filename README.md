@@ -1,7 +1,7 @@
 # PCB Case Tool
 
 一个轻量级 3D 工具：**查看 3D 文件** + **参数化建模并导出用于 3D 打印**。
-**读取支持 12 种格式**：STL / OBJ / PLY / OFF / glTF(.gltf) / GLB / **FBX / DAE / STEP(STP) / USDZ / VDB**（后五种只读导入）；**导出支持前六种**。查看时可显示 glTF 与 OBJ+MTL 的**基础色贴图**，也可把图片文件与模型一起打开作为贴图。
+**读取支持 12 种格式**：STL / OBJ / PLY / OFF / glTF(.gltf) / GLB / **FBX / DAE / STEP(STP) / USDZ / USDA / USD / VDB**（FBX / DAE / STEP / VDB 只读导入）；**导出支持 9 种**：前六种 + USDA / USD / USDZ。查看时可显示 glTF 与 OBJ+MTL 的**基础色贴图**，也可把图片文件与模型一起打开作为贴图。
 内置 5 种形状预设：矩形 PCB 外壳、球体、椭球体、键盘按钮、带开孔平板（笔记本 A/B/C/D 面）。
 
 **现成下载**：[GitHub Release v1.0.0](https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.0) 提供 [硬件加速版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.0/pcb_case_tool_gpu_v1.0.0.zip) 与 [软件渲染版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.0/pcb_case_tool_software_v1.0.0.zip) 两个 zip，解压即用。
@@ -19,7 +19,7 @@
 ## 快速开始
 
 ```bash
-# 编译（会自动跑一遍 193 项无头回归自检）
+# 编译（会自动跑一遍 206 项无头回归自检）
 ./build_mingw.sh
 
 # 运行（llvmpipe 软件渲染，必须走这个脚本）
@@ -184,7 +184,7 @@ grid_color    = #3F3F52      # 地面网格
 
 `demo_model.ply/.off/.glb/.gltf` 是同一钻石模型的四份演示文件，可直接拖放或用 `python gui_capture.py gui_shots_new formats` 实拍。
 `ext_demo.fbx/.dae/.step/.usdz/.vdb` 是五种新格式的回归夹具（同一 1×1 平面或一小段体素），可用 `python gui_capture.py gui_shots_ext user_texture` + `PCB_CAPTURE_FILES` 复现实拍。
-glTF 读取是实用子集：处理 TRIANGLES / TRIANGLE_STRIP / TRIANGLE_FAN，支持 accessor sparse 覆盖、基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景选择。新增的五种格式均为**只读**，能力边界见上表，不支持的子集会给出明确中文报错而不是静默丢面。
+glTF 读取是实用子集：处理 TRIANGLES / TRIANGLE_STRIP / TRIANGLE_FAN，支持 accessor sparse 覆盖、基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景选择。五种新格式中 USDZ / USDA / USD **可读写**（USDC 二进制层仍不支持），FBX / DAE / STEP / VDB 只读；能力边界见上表，不支持的子集会给出明确中文报错而不是静默丢面。VDB 导出暂未实现（需完整 OpenVDB tree/level-set 编码）。
 
 ## 预览
 
@@ -204,7 +204,7 @@ glTF 读取是实用子集：处理 TRIANGLES / TRIANGLE_STRIP / TRIANGLE_FAN，
 ## 回归自检与实拍
 
 ```bash
-./build/selftest.exe              # 193 项：配置、绕序、开孔、6 格式回读、5 新格式加载、颜色、切片、蒙皮、贴图、STEP 接缝
+./build/selftest.exe              # 206 项：配置、绕序、开孔、6 格式回读、5 新格式加载、颜色、切片、蒙皮、贴图、STEP 接缝、USD 导出、网格处理
 python gui_capture.py gui_shots   # 启动窗口、模拟按键/多文件拖放/另存为，逐场景截 PNG
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板开关 + 四种新格式并排加载
 ```
@@ -230,7 +230,7 @@ python gui_capture.py gui_shots_new imgui formats  # ImGui 面板开关 + 四种
 main.cpp              渲染循环、轨道相机、交互与快捷键（加载/导出已拆出）
 mesh_io.h/cpp         12 种读取 / 6 种写出的统一分派、文件对话框过滤器
 mesh_formats.h        PLY / OFF / glTF / GLB 接口声明
-ext_formats.h         FBX / DAE / STEP / USDZ / VDB 只读接口声明
+ext_formats.h         FBX / DAE / STEP / VDB 只读 + USDZ/USDA 读写接口声明
 ext_common.cpp        zlib 解压、ZIP 读取、轻量 XML 解析、多边形三角化
 fbx_io.cpp            FBX 7.x 二进制 / ASCII 静态网格（含 zlib 压缩数组）
 dae_io.cpp            COLLADA source / accessor / primitive / 节点变换
@@ -250,7 +250,7 @@ third_party/stb/      vendored stb_image v2.34（public domain）
 case_builder.h/cpp    配置解析、轮廓开孔、五种形状、分件生成
 slicer.h/cpp          3D 切片引擎：三角-平面求交、轮廓缝合、外壳偏移、填充、G-code/SVG/DXF
 math3d.h              Vec3 / Mat4（复用自黑洞项目）
-selftest.cpp          193 项无头回归自检（纳入构建，含切片/蒙皮/贴图/新格式/STEP 接缝专项）
+selftest.cpp          206 项无头回归自检（纳入构建，含切片/蒙皮/贴图/新格式/STEP 接缝/USD 导出/网格处理专项）
 gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL）
 demo_model.*          同一模型的 PLY / OFF / glTF / GLB 四份演示文件
 config*.ini           默认配置与各种示例

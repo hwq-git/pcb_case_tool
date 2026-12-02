@@ -28,7 +28,7 @@ bool loadMeshAuto(const std::string& path, Mesh& out, std::string* err) {
     if (ext=="usdz"||ext=="usda") return loadUSDZ(path,out,err);
     if (ext=="vdb") return loadVDB(path,out,err);
     if (err) *err="不支持的格式: "+(ext.empty()?"(无扩展名)":"."+ext)
-                  +"（支持 STL / OBJ / PLY / OFF / glTF / GLB / FBX / DAE / STEP / STP / USDZ / VDB；新格式只读）";
+                  +"（支持 STL / OBJ / PLY / OFF / glTF / GLB / FBX / DAE / STEP / STP / USDZ / USDA / USD / VDB；FBX/DAE/STEP/VDB 只读）";
     return false;
 }
 
@@ -40,7 +40,9 @@ bool saveMeshAuto(const std::string& path, const Mesh& m, std::string* err) {
     if (ext=="off") return saveOFF(path,m,err);
     if (ext=="glb") return saveGLB(path,m,err);
     if (ext=="gltf") return saveGLTF(path,m,err);
-    if (err) *err="未知导出格式 ."+ext+"（支持 .stl / .obj / .ply / .off / .glb / .gltf）";
+    if (ext=="usda"||ext=="usd") return saveUSDA(path,m,err);
+    if (ext=="usdz") return saveUSDZ(path,m,err);
+    if (err) *err="未知导出格式 ."+ext+"（支持 .stl / .obj / .ply / .off / .glb / .gltf / .usda / .usd / .usdz）";
     return false;
 }
 
@@ -48,7 +50,7 @@ std::vector<std::string> supportedLoadExtensions() {
     return {"stl","obj","ply","off","glb","gltf","fbx","dae","step","stp","usdz","vdb"};
 }
 std::vector<std::string> supportedSaveExtensions() {
-    return {"stl","obj","ply","off","glb","gltf"};
+    return {"stl","obj","ply","off","glb","gltf","usda","usd","usdz"};
 }
 
 static void addFilter(std::string& s, const char* label, const char* pattern) {
@@ -84,6 +86,8 @@ std::string saveFilterText() {
     addFilter(s,"OFF 网格 (*.off)","*.off");
     addFilter(s,"GLB 二进制 glTF (*.glb)","*.glb");
     addFilter(s,"glTF 内嵌数据 (*.gltf)","*.gltf");
+    addFilter(s,"USDA 文本 (*.usda;*.usd)","*.usda;*.usd");
+    addFilter(s,"USDZ 包 (*.usdz)","*.usdz");
     s.push_back('\0');
     return s;
 }

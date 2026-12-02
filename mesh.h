@@ -60,8 +60,17 @@ struct Mesh {
 };
 
 // 顶点聚类简化：把空间划成体素，同体素顶点合并，去除退化面。
+// 开放边（孔洞/接缝）上的顶点单独聚类，避免简化把孔边拉平。
 // maxTris 为目标三角形上限；不超过上限时原样返回。
 Mesh simplifyMesh(const Mesh& src, size_t maxTris);
+
+// 按顶点角度加权重算法线：相比面积加权，对细长三角形更稳定。
+// 仅更新 m.nor，保持拓扑不变。
+void computeNormalsAngleWeighted(Mesh& m);
+
+// 可选孔洞修复：把开放边串成环，按耳切补面（不自动调用，避免填掉设计上的开孔）。
+// maxHoleEdges 为单个环允许的最大边数；返回是否至少补了一个洞。
+bool fillMeshHoles(Mesh& m, size_t maxHoleEdges);
 
 bool loadSTL(const std::string& path, Mesh& out, std::string* err);
 bool loadOBJ(const std::string& path, Mesh& out, std::string* err);

@@ -11,6 +11,7 @@
 #include "model_manager.h"
 #include "case_builder.h"
 #include "slicer.h"
+#include "ext_common.h"
 
 #include <cstdio>
 #include <cmath>
@@ -19,6 +20,8 @@
 #include <algorithm>
 #include <iterator>
 #include <sstream>
+#include <unordered_map>
+#include <map>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -120,6 +123,39 @@ static void removeFile(const std::string& p) {
     }
 #endif
     std::remove(p.c_str());
+}
+
+// 按焊接位置统计开放边（只被一个三角形使用的边）。
+static size_t countBoundaryEdges(const Mesh& m) {
+    Vec3 lo,hi; meshBounds(m,lo,hi);
+    Vec3 e=hi-lo;
+    float eps=std::max(1e-6f,std::max(e.x,std::max(e.y,e.z))*1e-6f);
+    std::unordered_map<uint64_t,uint32_t> weld;
+    std::vector<uint32_t> wid(m.pos.size());
+    size_t n=0;
+    for (size_t i=0;i<m.pos.size();++i) {
+        const Vec3& p=m.pos[i];
+        uint64_t k=(((uint64_t)(uint32_t)std::floor(p.x/eps))<<40)
+                 ^ (((uint64_t)(uint32_t)std::floor(p.y/eps))<<20)
+                 ^ ((uint64_t)(uint32_t)std::floor(p.z/eps));
+        std::unordered_map<uint64_t,uint32_t>::iterator it=weld.find(k);
+        if (it==weld.end()) { wid[i]=(uint32_t)n; weld[k]=(uint32_t)n++; }
+        else wid[i]=it->second;
+    }
+    std::map<std::pair<uint32_t,uint32_t>,int> cnt;
+    for (size_t i=0;i+2<m.idx.size();i+=3) {
+        uint32_t v[3]={wid[m.idx[i]],wid[m.idx[i+1]],wid[m.idx[i+2]]};
+        for (int k=0;k<3;++k) {
+            uint32_t a=v[k], b=v[(k+1)%3];
+            if (a==b) continue;
+            if (a>b) std::swap(a,b);
+            ++cnt[std::make_pair(a,b)];
+        }
+    }
+    size_t open=0;
+    for (std::map<std::pair<uint32_t,uint32_t>,int>::const_iterator it=cnt.begin();
+         it!=cnt.end();++it) if (it->second==1) ++open;
+    return open;
 }
 
 struct WindResult { size_t bad=0, degenerate=0, slanted=0; };
@@ -483,9 +519,131 @@ int main() {
         Mesh bad;
         ok(!loadMeshAuto("selftest_unknown.7z",bad,&badErr)
            && badErr.find("不支持的格式")!=std::string::npos, "未知扩展名导入被正确拒绝");
-        ok(supportedLoadExtensions().size()==12 && supportedSaveExtensions().size()==6,
-           "统一入口声明 12 种读取 / 6 种写出格式（新格式只读）");
+        ok(supportedLoadExtensions().size()==12 && supportedSaveExtensions().size()==9,
+           "统一入口声明 12 种读取 / 9 种写出格式（USD 可读写，FBX/DAE/STEP/VDB 只读）");
     }
+    // ---- USD 导出：USDA 文本层 + USDZ（Store ZIP / 64 字节对齐）往返 ----
+    {
+        const char* up="selftest_export.usda";
+        const char* uz="selftest_export.usdz";
+        Mesh src; src.addBox(Vec3(-1,-1,-1),Vec3(1,1,1)); src.name="usd_box";
+        Vec3 lo,hi; meshBounds(src,lo,hi);
+        std::string err;
+        bool okA=saveMeshAuto(up,src,&err);
+        ok(okA, "USD 导出：USDA 文本层写出成功");
+        if (okA) {
+            Mesh back; std::string e2;
+            bool rd=loadMeshAuto(up,back,&e2);
+            Vec3 l2,h2;
+            if (rd) meshBounds(back,l2,h2);
+            // USD 读取器按面展开为非索引网格，因此 pos.size()==idx.size()，
+            // 与源网格的共享顶点数不同；三角形数和包围盒必须一致。
+            ok(rd && back.triCount()==src.triCount() && back.pos.size()==back.idx.size()
+               && std::fabs(l2.x-lo.x)<0.01f && std::fabs(h2.z-hi.z)<0.01f,
+               "USDA 回读三角形数 / 包围盒一致（按面展开）");
+            std::ifstream f=openMeshFile(up,std::ios::binary);
+            std::string text((std::istreambuf_iterator<char>(f)),std::istreambuf_iterator<char>());
+            ok(text.find("#usda 1.0")!=std::string::npos
+               && text.find("upAxis = \"Y\"")!=std::string::npos
+               && text.find("metersPerUnit = 1")!=std::string::npos
+               && text.find("faceVertexCounts")!=std::string::npos
+               && text.find("faceVertexIndices")!=std::string::npos,
+               "USDA 头部元数据与 Mesh 属性符合规范");
+        }
+        bool okZ=saveMeshAuto(uz,src,&err);
+        ok(okZ, "USD 导出：USDZ 包写出成功");
+        if (okZ) {
+            std::vector<ext::ZipEntry> entries; std::string e3;
+            bool zip=ext::readZipFile(uz,entries,&e3);
+            ok(zip && entries.size()==1 && entries[0].name=="mesh.usda"
+               && entries[0].data.size()>100,
+               "USDZ 第一个条目为 USDA 文本层");
+            if (zip && !entries.empty()) {
+                std::ifstream f=openMeshFile(uz,std::ios::binary);
+                std::vector<unsigned char> b((std::istreambuf_iterator<char>(f)),std::istreambuf_iterator<char>());
+                uint32_t sig=b[0]|(uint32_t)b[1]<<8|(uint32_t)b[2]<<16|(uint32_t)b[3]<<24;
+                size_t nameLen=b[26]|(uint32_t)b[27]<<8;
+                size_t extraLen=b[28]|(uint32_t)b[29]<<8;
+                ok(sig==0x04034b50u && (30+nameLen+extraLen)%64==0,
+                   "USDZ 使用 Store 且数据起点 64 字节对齐");
+            }
+            Mesh back; std::string e4;
+            bool rd=loadMeshAuto(uz,back,&e4);
+            ok(rd && back.triCount()==src.triCount(), "USDZ 回读三角形数一致");
+        }
+        Mesh empty;
+        ok(!saveMeshAuto("selftest_empty.usda",empty,&err), "空网格被 USD 导出拒绝");
+        removeFile(up); removeFile(uz);
+    }
+
+    // ---- 网格处理：简化保边界 / 颜色索引 / 角度加权法线 / 补洞 ----
+    {
+        // 简化颜色必须取原三角形三个顶点，而不是体素簇 ID。
+        Mesh cm;
+        for (int t=0;t<100;++t) {
+            uint32_t b=(uint32_t)cm.pos.size();
+            for (int j=0;j<3;++j) {
+                int id=t*3+j;
+                // 20×10×2 的稀疏点阵：maxDim 远大于 8 格体素宽度，确保真触发面塌缩
+                float gx=(float)(id%20), gy=(float)((id/20)%10), gz=(float)((id/200)%2);
+                cm.pos.push_back(Vec3(gx,gy,gz));
+                cm.col.push_back(Vec3(1000.0f+(float)id,0.0f,0.0f));
+            }
+            cm.idx.push_back(b); cm.idx.push_back(b+1); cm.idx.push_back(b+2);
+        }
+        Mesh cs=simplifyMesh(cm,40);
+        float minR=1e9f, maxR=-1e9f;
+        if (cs.hasColors()) for (size_t i=0;i<cs.col.size();++i) {
+            minR=std::min(minR,cs.col[i].x); maxR=std::max(maxR,cs.col[i].x);
+        }
+        // 修复后颜色是 1000+原始顶点索引均值（可达 1298）；
+        // 旧 bug 用体素簇 ID（仅几十）取色，最大值会远低于 1100。
+        ok(cs.triCount()<100 && cs.hasColors() && minR>1000.0f && maxR>1100.0f,
+           "简化后颜色取原三角形顶点均值（不再误用体素簇 ID）");
+
+        // 开孔边缘保持：圆环柱删掉顶环后形成开放环，简化后内孔半径不能被拉平。
+        Mesh tube; tube.addTube(0,0,3,1.5f,0,2,32);
+        std::vector<uint32_t> kept;
+        for (size_t i=0;i<tube.idx.size();i+=24) {   // 每段 24 个索引：外/内/顶/底各 6
+            for (size_t j=0;j<12;++j) kept.push_back(tube.idx[i+j]);
+            for (size_t j=18;j<24;++j) kept.push_back(tube.idx[i+j]);
+        }
+        tube.idx=kept;
+        size_t openBefore=countBoundaryEdges(tube);
+        Mesh ts=simplifyMesh(tube,60);
+        float inner=1e9f;
+        for (size_t i=0;i<ts.pos.size();++i)
+            inner=std::min(inner,std::sqrt(ts.pos[i].x*ts.pos[i].x+ts.pos[i].z*ts.pos[i].z));
+        ok(openBefore>0 && ts.triCount()>0 && inner>1.4f,
+           "简化保留开孔边界（内孔没有被合并填平）");
+
+        // 角度加权重算法线：单位长且与所在面同向。
+        Mesh quad;
+        quad.pos.push_back(Vec3(0,0,0)); quad.pos.push_back(Vec3(2,0,0));
+        quad.pos.push_back(Vec3(2,0,1)); quad.pos.push_back(Vec3(0,0,1));
+        quad.idx.push_back(0); quad.idx.push_back(2); quad.idx.push_back(1);
+        quad.idx.push_back(0); quad.idx.push_back(3); quad.idx.push_back(2);
+        computeNormalsAngleWeighted(quad);
+        bool unit=true, aligned=true;
+        for (size_t i=0;i<quad.nor.size();++i) {
+            if (std::fabs(length(quad.nor[i])-1.0f)>0.01f) unit=false;
+            if (dot(quad.nor[i],Vec3(0,1,0))<=0) aligned=false;
+        }
+        ok(unit && aligned, "角度加权重算法线单位化且与面朝向一致");
+
+        // 补洞：主动删掉盒子的一个面，补回后开放边归零、面数恢复。
+        Mesh holed; holed.addBox(Vec3(-1,-1,-1),Vec3(1,1,1));
+        size_t full=holed.triCount();
+        holed.idx.resize(holed.idx.size()-6);
+        size_t open0=countBoundaryEdges(holed);
+        Mesh tiny=holed;
+        ok(!fillMeshHoles(tiny,2), "补洞：边数上限过滤掉合法孔洞环");
+        bool done=fillMeshHoles(holed,32);
+        size_t open1=countBoundaryEdges(holed);
+        ok(done && open0==4 && open1==0 && holed.triCount()==full,
+           "补洞：开放边归零且面数恢复");
+    }
+
     {
         std::string err;
         ModelManager mgr(4);   // 故意设小阈值，验证简化 / 原始网格分离

@@ -53,6 +53,10 @@ struct ZipEntry {
 bool readZipBytes(const std::vector<unsigned char>& bytes,
                   std::vector<ZipEntry>& out, std::string* err);
 bool readZipFile(const std::string& path, std::vector<ZipEntry>& out, std::string* err);
+// CRC32（IEEE 802.3）与 ZIP Store 写出：USDZ 规范要求不压缩、每个文件数据 64 字节对齐。
+uint32_t crc32Bytes(const unsigned char* data, size_t n);
+bool writeZipStore(const std::string& path, const std::vector<ZipEntry>& entries,
+                   std::string* err);
 
 // 把空间多边形（可非凸）投影到最佳拟合平面后耳切三角化；
 // 失败时退化为 fan。out 内是 pts 的零基索引三元组。

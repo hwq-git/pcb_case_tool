@@ -6,6 +6,7 @@
 
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
@@ -754,4 +755,97 @@ bool loadUSDZ(const std::string& path, Mesh& out, std::string* err) {
     readUsdStageMetadata(bytes, scale, upAxis);
     applyUsdStageTransform(out, scale, upAxis);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// 导出：USDA 文本层与 USDZ（Store ZIP，第一个条目为 .usda，数据 64 字节对齐）
+// ---------------------------------------------------------------------------
+static std::string usdNum(float v) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.9g", (double)v);
+    return buf;
+}
+
+static std::string makeUSDA(const Mesh& m) {
+    std::string s;
+    s += "#usda 1.0\n(\n    defaultPrim = \"Mesh\"\n";
+    s += "    upAxis = \"Y\"\n    metersPerUnit = 1\n)\n";
+    s += "def Mesh \"Mesh\"\n{\n";
+    s += "    point3f[] points = [";
+    for (size_t i=0;i<m.pos.size();++i) {
+        const Vec3& p=m.pos[i];
+        if (i) s += ", ";
+        s += "(" + usdNum(p.x) + ", " + usdNum(p.y) + ", " + usdNum(p.z) + ")";
+    }
+    s += " ]\n";
+
+    // 法线缺失时按当前几何重算，避免导出无光照的空白网格。
+    std::vector<Vec3> nor;
+    if (m.nor.size()==m.pos.size()) nor=m.nor;
+    else { Mesh tmp=m; tmp.computeNormals(); nor=tmp.nor; }
+    s += "    normal3f[] normals = [";
+    for (size_t i=0;i<nor.size();++i) {
+        const Vec3& n=nor[i];
+        if (i) s += ", ";
+        s += "(" + usdNum(n.x) + ", " + usdNum(n.y) + ", " + usdNum(n.z) + ")";
+    }
+    s += " ]\n";
+
+    s += "    int[] faceVertexCounts = [";
+    for (size_t i=0;i+2<m.idx.size();i+=3) {
+        if (i) s += ", ";
+        s += "3";
+    }
+    s += " ]\n";
+    s += "    int[] faceVertexIndices = [";
+    for (size_t i=0;i<m.idx.size();++i) {
+        if (i) s += ", ";
+        s += std::to_string((unsigned)m.idx[i]);
+    }
+    s += " ]\n";
+
+    if (m.hasUV()) {
+        s += "    float2[] primvars:st = [";
+        for (size_t i=0;i<m.uv.size();++i) {
+            if (i) s += ", ";
+            s += "(" + usdNum(m.uv[i].x) + ", " + usdNum(m.uv[i].y) + ")";
+        }
+        s += " ] ( interpolation = \"vertex\" )\n";
+    }
+    s += "}\n";
+    return s;
+}
+
+bool saveUSDA(const std::string& path, const Mesh& m, std::string* err) {
+    if (m.pos.empty() || m.idx.size()<3) {
+        if (err) *err="USD 导出需要至少一个三角面";
+        return false;
+    }
+    for (size_t i=0;i<m.idx.size();++i) {
+        if (m.idx[i]>=m.pos.size()) {
+            if (err) *err="USD 导出失败：索引越界";
+            return false;
+        }
+    }
+    std::string text=makeUSDA(m);
+    std::ofstream f=saveMeshFile(path,std::ios::binary);
+    if (!f) { if(err) *err="无法写入 USD: "+path; return false; }
+    f.write(text.data(),(std::streamsize)text.size());
+    f.close();
+    if (!f) { if(err) *err="USD 写入失败: "+path; return false; }
+    return true;
+}
+
+bool saveUSDZ(const std::string& path, const Mesh& m, std::string* err) {
+    if (m.pos.empty() || m.idx.size()<3) {
+        if (err) *err="USDZ 导出需要至少一个三角面";
+        return false;
+    }
+    std::string text=makeUSDA(m);
+    ext::ZipEntry e;
+    e.name="mesh.usda";                 // USDZ 规范要求第一个条目是 USD 层
+    e.data.assign(text.begin(),text.end());
+    std::vector<ext::ZipEntry> entries;
+    entries.push_back(e);
+    return ext::writeZipStore(path,entries,err);
 }

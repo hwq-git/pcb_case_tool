@@ -1,5 +1,6 @@
 #include "mesh.h"
 #include "texture_io.h"
+#include "ext_common.h"
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -9,6 +10,9 @@
 #include <cmath>
 #include <iomanip>
 #include <cctype>
+#include <map>
+#include <set>
+#include <array>
 #include <unordered_map>
 
 #ifdef _WIN32
@@ -298,6 +302,55 @@ void mergeMesh(Mesh& dst, const Mesh& src) {
     }
 }
 
+// ---------- 网格拓扑辅助（供简化保边界 / 补洞使用） ----------
+static uint64_t weldedKey(const Vec3& p, float eps) {
+    int ix=(int)std::floor(p.x/eps), iy=(int)std::floor(p.y/eps), iz=(int)std::floor(p.z/eps);
+    return ((uint64_t)(uint32_t)ix<<40) ^ ((uint64_t)(uint32_t)iy<<20) ^ (uint64_t)(uint32_t)iz;
+}
+static float weldEpsilon(const Mesh& m) {
+    Vec3 lo,hi; meshBounds(m,lo,hi);
+    Vec3 e=hi-lo;
+    float maxDim=std::max(e.x,std::max(e.y,e.z));
+    return std::max(1e-6f, maxDim*1e-6f);
+}
+static void weldVertices(const Mesh& m, float eps, std::vector<uint32_t>& wid, size_t& nWeld) {
+    std::unordered_map<uint64_t,uint32_t> map;
+    wid.resize(m.pos.size());
+    nWeld=0;
+    for (size_t i=0;i<m.pos.size();++i) {
+        uint64_t k=weldedKey(m.pos[i],eps);
+        std::unordered_map<uint64_t,uint32_t>::iterator it=map.find(k);
+        if (it==map.end()) { wid[i]=(uint32_t)nWeld; map[k]=(uint32_t)nWeld++; }
+        else wid[i]=it->second;
+    }
+}
+// 开放边只被一个三角形使用；其端点视为边界顶点（MeshLab / meshoptimizer 的 border 概念）。
+static void markBoundaryVertices(const Mesh& m, float eps, std::vector<char>& boundary) {
+    std::vector<uint32_t> wid; size_t n=0;
+    weldVertices(m,eps,wid,n);
+    std::map<std::pair<uint32_t,uint32_t>,int> cnt;
+    for (size_t i=0;i+2<m.idx.size();i+=3) {
+        uint32_t v[3]={wid[m.idx[i]],wid[m.idx[i+1]],wid[m.idx[i+2]]};
+        for (int k=0;k<3;++k) {
+            uint32_t a=v[k], b=v[(k+1)%3];
+            if (a==b) continue;
+            if (a>b) std::swap(a,b);
+            ++cnt[std::make_pair(a,b)];
+        }
+    }
+    boundary.assign(m.pos.size(),0);
+    std::vector<std::vector<uint32_t> > byWeld(n);
+    for (size_t i=0;i<wid.size();++i) byWeld[wid[i]].push_back((uint32_t)i);
+    for (std::map<std::pair<uint32_t,uint32_t>,int>::const_iterator it=cnt.begin();
+         it!=cnt.end();++it) {
+        if (it->second!=1) continue;
+        const std::vector<uint32_t>& va=byWeld[it->first.first];
+        const std::vector<uint32_t>& vb=byWeld[it->first.second];
+        for (size_t k=0;k<va.size();++k) boundary[va[k]]=1;
+        for (size_t k=0;k<vb.size();++k) boundary[vb[k]]=1;
+    }
+}
+
 // 顶点聚类简化：把包围盒划成体素网格，同一体素内的顶点合并为一个（取平均位置）。
 // 相比随机抽三角形，能保住整体轮廓，不会出现稀疏的"筛子"效果。
 // 返回的网格重新计算平滑法线；不超过 maxTris 时原样返回。
@@ -313,6 +366,9 @@ Mesh simplifyMesh(const Mesh& src, size_t maxTris) {
     grid=std::max(8,std::min(256,grid));
     float cell=maxDim/(float)grid;
     float inv=1.0f/cell;
+    // 开孔边缘 / 接缝顶点不能与内部顶点合并，否则安装孔会被拉平、轮廓会塌边。
+    std::vector<char> boundary;
+    markBoundaryVertices(src,weldEpsilon(src),boundary);
 
     // 体素键 -> 新顶点索引；同时累加位置求平均
     std::unordered_map<uint64_t,uint32_t> voxel;
@@ -327,7 +383,8 @@ Mesh simplifyMesh(const Mesh& src, size_t maxTris) {
         int ix=(int)std::floor((p.x-lo.x)*inv);
         int iy=(int)std::floor((p.y-lo.y)*inv);
         int iz=(int)std::floor((p.z-lo.z)*inv);
-        uint64_t k=key(ix,iy,iz);
+        // 最高位区分边界簇与普通簇：同一体素内也不互相合并。
+        uint64_t k=key(ix,iy,iz) | (boundary[i] ? 0x8000000000000000ULL : 0ULL);
         auto it=voxel.find(k);
         uint32_t id;
         if (it==voxel.end()) {
@@ -366,9 +423,12 @@ Mesh simplifyMesh(const Mesh& src, size_t maxTris) {
         uint32_t base=(uint32_t)out.pos.size();
         out.pos.push_back(pa); out.pos.push_back(pb); out.pos.push_back(pc);
         out.nor.push_back(n);  out.nor.push_back(n);  out.nor.push_back(n);
-        // 简化后仍保留颜色：取三角形三个顶点色的均值，逐面写入
+        // 简化后仍保留颜色：必须取**原始三角形三个顶点**的颜色均值。
+        // 旧实现误用体素簇 ID a/b/c 当顶点索引，颜色取错且可能越界。
         if (src.hasColors()) {
-            Vec3 fc=(src.col[a]+src.col[b]+src.col[c])*(1.0f/3.0f);
+            Vec3 fc(0,0,0);
+            for (int j=0;j<3;++j) fc+=src.col[src.idx[i+j]];
+            fc=fc*(1.0f/3.0f);
             out.col.push_back(fc); out.col.push_back(fc); out.col.push_back(fc);
         }
         // UV / 贴图逐顶点保留原始索引对应的坐标。旧实现把三个顶点都写成首顶点 UV，
@@ -383,6 +443,127 @@ Mesh simplifyMesh(const Mesh& src, size_t maxTris) {
         out.idx.push_back(base); out.idx.push_back(base+1); out.idx.push_back(base+2);
     }
     return out;
+}
+
+// 角度加权重算法线：顶点处累加邻面法线 × 该顶点处的夹角。
+// 面积加权对细长三角形会把法线拉向大面；角度加权更适合查看器的平滑着色。
+void computeNormalsAngleWeighted(Mesh& m) {
+    m.nor.assign(m.pos.size(),Vec3(0,0,0));
+    for (size_t i=0;i+2<m.idx.size();i+=3) {
+        const uint32_t vi[3]={m.idx[i],m.idx[i+1],m.idx[i+2]};
+        const Vec3& a=m.pos[vi[0]]; const Vec3& b=m.pos[vi[1]]; const Vec3& c=m.pos[vi[2]];
+        Vec3 fn=cross(b-a,c-a);
+        float area=length(fn);
+        if (area<1e-12f) continue;
+        fn=fn*(1.0f/area);
+        float ang[3];
+        const Vec3* p[3]={&a,&b,&c};
+        for (int k=0;k<3;++k) {
+            Vec3 u=*p[(k+1)%3]-*p[k], v=*p[(k+2)%3]-*p[k];
+            float d=dot(u,v)/(length(u)*length(v)+1e-20f);
+            d=std::max(-1.0f,std::min(1.0f,d));
+            ang[k]=std::acos(d);
+        }
+        for (int k=0;k<3;++k) m.nor[vi[k]]+=fn*ang[k];
+    }
+    for (size_t i=0;i<m.nor.size();++i) m.nor[i]=normalize(m.nor[i]);
+}
+
+// 显式补洞工具：默认不调用，避免把 case_builder 的安装孔等设计开孔填掉。
+// 只处理边数 <= maxHoleEdges 的开放环；补面后重算法线。
+bool fillMeshHoles(Mesh& m, size_t maxHoleEdges) {
+    if (maxHoleEdges<3 || m.idx.size()<3) return false;
+    float eps=weldEpsilon(m);
+    std::vector<uint32_t> wid; size_t n=0;
+    weldVertices(m,eps,wid,n);
+
+    typedef std::pair<uint32_t,uint32_t> WPair;
+    std::map<WPair,int> cnt;
+    for (size_t i=0;i+2<m.idx.size();i+=3) {
+        uint32_t v[3]={wid[m.idx[i]],wid[m.idx[i+1]],wid[m.idx[i+2]]};
+        for (int k=0;k<3;++k) {
+            uint32_t a=v[k], b=v[(k+1)%3];
+            if (a==b) continue;
+            if (a>b) std::swap(a,b);
+            ++cnt[std::make_pair(a,b)];
+        }
+    }
+    // 有向开放边：键是焊接后的顶点对，值是原始顶点索引。
+    std::map<WPair,std::pair<uint32_t,uint32_t> > dirs;
+    for (size_t i=0;i+2<m.idx.size();i+=3) {
+        for (int k=0;k<3;++k) {
+            uint32_t ia=m.idx[i+k], ib=m.idx[i+(k+1)%3];
+            WPair e(wid[ia],wid[ib]);
+            WPair can=e;
+            if (can.first>can.second) std::swap(can.first,can.second);
+            if (cnt[can]==1) dirs[e]=std::make_pair(ia,ib);
+        }
+    }
+    if (dirs.empty()) return false;
+
+    std::set<WPair> used;
+    size_t filled=0;
+    for (std::map<WPair,std::pair<uint32_t,uint32_t> >::const_iterator it=dirs.begin();
+         it!=dirs.end();++it) {
+        WPair start=it->first;
+        if (used.count(start)) continue;
+        std::vector<WPair> loop;
+        WPair cur=start;
+        bool closed=false;
+        for (;;) {
+            used.insert(cur);
+            loop.push_back(cur);
+            // 找以当前终点为起点的下一开放边
+            std::map<WPair,std::pair<uint32_t,uint32_t> >::const_iterator nx=dirs.begin();
+            for (;nx!=dirs.end();++nx)
+                if (nx->first.first==cur.second && !used.count(nx->first)) break;
+            if (nx==dirs.end()) break;
+            // 闭合边也要计入环，否则四边形孔被当成三角形，只补出一个面。
+            if (nx->first.second==start.first) {
+                used.insert(nx->first); loop.push_back(nx->first); closed=true; break;
+            }
+            cur=nx->first;
+        }
+        if (!closed || loop.size()<3 || loop.size()>maxHoleEdges) continue;
+
+        std::vector<Vec3> pts;
+        for (size_t k=0;k<loop.size();++k)
+            pts.push_back(m.pos[dirs[loop[k]].first]);
+        std::vector<int> tri;
+        ext::triangulatePolygon(pts,tri);
+        if (tri.size()<3) continue;
+
+        std::vector<std::array<uint32_t,3> > added;
+        for (size_t k=0;k+2<tri.size();k+=3) {
+            std::array<uint32_t,3> t;
+            for (int j=0;j<3;++j) {
+                size_t li=(size_t)tri[k+j];
+                if (li>=loop.size()) { t={{0,0,0}}; break; }
+                t[j]=dirs[loop[li]].first;
+            }
+            if (t[0]!=t[1] && t[1]!=t[2] && t[0]!=t[2]) added.push_back(t);
+        }
+        if (added.empty()) continue;
+        // 让补面的边界方向与原有面相反，才能保持一致的法线绕序。
+        int score=0;
+        for (size_t k=0;k<added.size();++k) {
+            const std::array<uint32_t,3>& t=added[k];
+            for (int j=0;j<3;++j) {
+                WPair e(wid[t[j]],wid[t[(j+1)%3]]);
+                WPair rev(e.second,e.first);
+                if (dirs.count(e)) ++score;
+                if (dirs.count(rev)) --score;
+            }
+        }
+        for (size_t k=0;k<added.size();++k) {
+            std::array<uint32_t,3> t=added[k];
+            if (score>0) std::swap(t[1],t[2]);
+            m.idx.push_back(t[0]); m.idx.push_back(t[1]); m.idx.push_back(t[2]);
+            ++filled;
+        }
+    }
+    if (filled) m.computeNormals();
+    return filled>0;
 }
 
 // ---------- STL ----------

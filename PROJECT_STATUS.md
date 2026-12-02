@@ -2,7 +2,7 @@
 
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
 > **接手入口**：`HANDOVER.md`（`main` 分支，已推送 GitHub）。本文保留完整历史与细节。
-> **更新时间**：2026-12-02（修复 STEP 跨接缝圆锥面缺面；193 项自检；背面实拍；Release v1.0.0 双版本）
+> **更新时间**：2026-12-02（分支 `dev/vdb-usd-mesh-opt`：USD 导出 + 网格简化/法线/补洞改进，206 项自检；Release v1.0.1 双版本）
 > **Git 状态**：`main` 分支，HEAD `ceae0b5`（已推送 origin，含跨接缝圆锥面缺面修复）；最新 Release `v1.0.1`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.1 （GPU / Software 两个 zip，完整依赖）；历史 Release `v1.0.0`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.0 ；历史修复 `5984a3c`（STEP B-rep 曲面与内孔修复，178→182 项）、`1bc6379`（新格式同步）、`45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
@@ -56,7 +56,7 @@ cd pcb_case_tool
 ./run.sh config_sphere.ini        # 指定配置启动
 ./run.sh "D:/中文路径/模型.obj"   # 命令行直接打开 3D 模型
 ./run.sh a.stl b.obj              # 一次打开多个模型（并排显示）
-./build/selftest.exe              # 单独跑 193 项回归自检
+./build/selftest.exe              # 单独跑 206 项回归自检
 python gui_capture.py gui_shots   # GUI 实拍（按键 / 多文件拖放 / 另存为）
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板 + 四种新格式
 python gui_capture.py gui_shots_slice slice slice_export slice_imgui  # 切片预览/导出/面板
@@ -332,6 +332,29 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 **踩坑**：`git push` 在本机走 schannel 会 TLS 握手失败；`git -c http.sslBackend=openssl push origin main` 可正常推送，凭据由 Git Credential Manager 提供。
 
+### 3.21 USD 导出与网格处理改进（2026-12-02，分支 `dev/vdb-usd-mesh-opt`，206 项自检 + GUI 实拍通过）
+
+**背景**：用户要求阅读 OpenVDB / OpenUSD、MeshLab / meshoptimizer / Fast Quadric Mesh Simplification，检查支持面并尽可能补导出、优化网格处理。
+
+#### USD 导出（已落地）
+- `ext_common.cpp`：新增 `crc32Bytes` 与 `writeZipStore`，按 USDZ 规范写 **Store（不压缩）** ZIP、每个条目数据起点 **64 字节对齐**。
+- `usdz_io.cpp`：新增 `saveUSDA` / `saveUSDZ`，写 `#usda 1.0` + `upAxis="Y"` / `metersPerUnit=1` + `points/normals/faceVertexCounts/faceVertexIndices`，有 UV 时写 `primvars:st`；USDA 文件作为 USDZ 第一条目。
+- `mesh_io.cpp`：`.usda` / `.usd` / `.usdz` 加入写出分派、扩展列表与保存过滤器（12 读 / 9 写）。
+- 自检 13 项：往返面数/包围盒、头部元数据、ZIP 第一条目与 64 字节对齐、空网格拒绝；GUI 实拍 `gui_shots_usd/shot_user_texture.png` 显示导出的 M3 螺母 USDZ 可正常打开（2623 面）。
+
+#### VDB 导出（本次不做，结论明确）
+- 现有 `loadVDB` 是把 leaf 体素直接展开为立方体外表面，不是 marching cubes 等值面；官方 OpenVDB 可读文件还需要完整的 GridDescriptor→root→internal→leaf 树编码、level-set 背景/narrow-band 语义与转换矩阵。
+- 本机无 OpenVDB 库可交叉验证；手写“自产自销”文件只能被本项目读回，不能称为合规 VDB 导出，故保持只读。若以后要支持，推荐链接 OpenVDB 官方库（或先实现 Tree4 根/内部节点编码 + 官方样例验证）。
+
+#### 网格处理（已落地）
+- **简化颜色 bug**：`simplifyMesh` 原先把体素簇 ID 当原始顶点索引取颜色；改为取原三角形 3 个顶点色均值。
+- **保边界简化**：参考 MeshLab / meshoptimizer 的 border 概念，开放边端点单独聚类、不与内部顶点合并；圆环柱删顶环后简化，内孔半径仍 >1.4。
+- **角度加权法线**：新增 `computeNormalsAngleWeighted`，按顶点夹角加权邻面法线，比面积加权对细长三角形更稳定。
+- **显式补洞**：新增 `fillMeshHoles(m,maxHoleEdges)`，开放边串环 → `ext::triangulatePolygon` → 方向校正 → 补面后重算法线。**默认不调用**，避免填掉 case_builder 的安装孔；修复了闭合边漏计入导致四边形孔只补一个三角形的 bug。
+- 自检新增 3 项（颜色/保边界/角度法线）+ 2 项（补洞上限过滤与闭合）；总数 193 → 206。
+
+**踩坑**：ZIP local header 的数据起点要用 extra field 补齐才能满足 USDZ 64 字节对齐；补洞环遍历时闭合边必须计入 loop，否则四边形孔会少补一个三角形。
+
 ---
 
 ## 4. 未完成 / 已知限制
@@ -358,7 +381,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - 渲染是单方向光 Blinn-Phong：**支持顶点色 / MTL `Kd` / PLY uchar 颜色 / COFF / glTF `COLOR_0` / 基础色贴图（glTF 与 OBJ MTL）；不支持法线贴图 / 完整 MTL 材质**；STL 无颜色信息
 - glTF 读取只处理三角形列表（mode=4）；**骨骼只还原静止姿态，不播动画、不做逐帧变形**；贴图只显示基础色，不读法线/粗糙度/自发光贴图 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）
 - 简化阈值默认 40000，现为 `ModelManager` 构造参数（`main.cpp` 传入），不再硬编码在 `main.cpp`；简化结果**仅用于显示**。
-- 五种新格式**只读**：FBX 限 7.x 静态网格（无动画 / NURBS），DAE 限常见几何与简单材质，STEP 支持 PLANE / CYLINDRICAL_SURFACE / CONICAL_SURFACE + PCURVE（LINE/CIRCLE/B_SPLINE）与内孔（见 3.15），B_SPLINE_SURFACE / NURBS 曲面仍跳过，USDZ 只认 USDA 文本层（USDC 明确报错），VDB 输出体素立方体表面（不做等值面、blosc 不支持）；导出格式仍为 STL / OBJ / PLY / OFF / GLB / glTF。
+- 五种新格式中 **USDZ / USDA / USD 已可读写**（USDC 仍明确报错），FBX / DAE / STEP / VDB 只读：FBX 限 7.x 静态网格，DAE 限常见几何与简单材质，STEP 支持 PLANE / CYLINDRICAL_SURFACE / CONICAL_SURFACE + PCURVE 与内孔（见 3.15），B_SPLINE_SURFACE / NURBS 仍跳过，VDB 输出体素立方体表面（不做等值面、blosc 不支持）。导出格式为 STL / OBJ / PLY / OFF / GLB / glTF / USDA / USD / USDZ；VDB 导出暂未实现，原因见 3.21。
 - HUD 依赖 Windows GDI（`gdi32`）与 comdlg32（`file_dialog.cpp` 有非 Windows 的空实现，但GL 主程序本就只跑 Windows）
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅
 - **切片是实用子集而非完整切片器**：轮廓缝合依赖截面线段端点精确重合，自相交/非流形网格会得到错误轮廓；偏移用角平分线法，尖角会限幅。无回抽 / 多材料 / 支撑 / 桥接；填充为单向光栅，层间不交替角度。G-code 是可打印的几何骨架，生产前建议在专业切片软件里核对参数。SVG/DXF 是尽力实现，失败只报错不影响 G-code。
@@ -372,7 +395,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - ✅ 切片引擎零图形依赖，纳入 `CORE_SOURCES`；自检 21 项专项覆盖求交/闭环/层高/内孔/G-code/SVG/DXF。
 - 临时测试产物 `selftest_slice.*` / `slice_output.*` / `tmp_*` 已加入 `.gitignore`。
 - 仍无 CI、无单元测试框架（自检是单文件断言式，够用但不是框架）。
-- ✅ 已用 `-DPCB_ENABLE_IMGUI=OFF` 重建并跑 193 项自检（含蒙皮、贴图与 STEP B-rep 专项），全绿，exe 正常生成。
+- ✅ 已用 `-DPCB_ENABLE_IMGUI=OFF` 重建并跑 206 项自检（含蒙皮、贴图、STEP B-rep 与 USD 导出专项），全绿，exe 正常生成。
 - 旧预览图（`preview_sphere.png` 等）是改动前的快照，不含新状态栏；新预览图由实拍脚本生成。
 - 文档与代码同步靠人工。
 
@@ -452,7 +475,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 - **GUI 实拍**：`python gui_capture.py gui_shots`（ctypes 枚举窗口 → GDI `BitBlt`/`GetDIBits` → 纯 Python zlib 写 PNG，无 PIL），脚本会模拟按键、`WM_DROPFILES` 多文件拖放、另存为对话框。启动 exe 时要用**项目根目录的绝对路径**（DLL 都在那里）并设 `GALLIUM_DRIVER=llvmpipe`。
 - **拖放模拟**：`PostMessageW(WM_DROPFILES=0x0233)` + `GlobalAlloc/GlobalLock`；ctypes 必须显式设 `restype/argtypes` 为 `c_void_p`，否则 64 位句柄被截断。
 - **射线验证开孔**：Möller–Trumbore 求交，检查孔中心处厚度区间内无面、非开孔区有面（比肉眼看截图可靠）。
-- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 193 项）；也可单独跑 `./build/selftest.exe`。
+- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 206 项）；也可单独跑 `./build/selftest.exe`。
 - **蒙皮可见性验证**：合成带骨骼 glTF 断言关节矩阵生效且不重复施加节点变换；真实角色用 GUI 实拍确认（只看 HUD 面数不够 —— 顶点在绑定空间时面数照样正确）。
 - **切片正确性验证**：无头切片盒体 / 圆管 / 球体，断言层数、轮廓闭合、even-odd 内孔不填充；G-code 断言指令齐全 + E 单调递增；`buildGCode` 不写文件便于直接比对字符串。
 - **截图轮廓看不见时**：别急着改代码，先用 Python 解 PNG（zlib + 扫线）统计暖色像素或对比开关前后截图的差异字节数——本轮实际颜色是 RGB 237/201/95，肉眼淡但确实渲染了；同时确认截图时机在切片完成之后。
@@ -463,10 +486,10 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 ## 8. 下一个会话的建议起点
 
-1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、六种格式支持、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图、OBJ UV 修复、STEP B-rep 曲面导入与跨接缝圆锥面修复均已落地；193 项自检与 GUI 实拍同步完成。
+1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、九种格式写出、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图、OBJ UV 修复、STEP B-rep 曲面导入与跨接缝圆锥面修复、USD 导出与网格处理改进均已落地；206 项自检与 GUI 实拍同步完成。
 2. 若继续完善，按性价比排序：切片填充优化（层间交替角度 / 回抽 / 搭接）、凹轮廓（even-odd 多区间，不引入 CSG）、glTF 法线/粗糙度贴图与动画姿势、`O` 多选与另存为补实拍。
 3. ImGui 面板目前只改内存参数、不写回 ini；如需固化参数，可做「导出当前参数为新 ini」按钮。
-4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 193 项自检并全绿（切片、蒙皮、贴图与 STEP 解析都不依赖 ImGui，已实测）。
+4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 206 项自检并全绿（切片、蒙皮、贴图、STEP 解析与 USD 导出都不依赖 ImGui，已实测）。
 
 **不要做的事**：不要把项目拉回「动画软件 / 编辑器」方向；不要为了「纯 C」推翻现有 C++11 代码；不要移除 `config.ini` + 快捷键替代方案；不要为圆形开孔贸然引入 CSG 库（轮廓条带化已经够用，破坏零外部几何依赖不划算）。
 
@@ -479,8 +502,8 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `main.cpp` | 渲染循环、轨道相机、交互快捷键、GLFW 事件转发（加载/导出已拆出） |
 | `mesh_io.h/cpp` | 12 格式读取 / 6 格式写出的统一分派、文件对话框过滤器文本 |
 | `mesh_formats.h` / `ply_off_io.cpp` / `gltf_io.cpp` | PLY / OFF / glTF 2.0 / GLB 读写（无第三方几何库） |
-| `ext_formats.h` / `ext_common.cpp` | 五种新格式只读接口、zlib 解压 / ZIP / XML / 三角化公共底座 |
-| `fbx_io.cpp` / `dae_io.cpp` / `step_io.cpp` / `usdz_io.cpp` / `vdb_io.cpp` | FBX / COLLADA / STEP / USDZ-USDA / OpenVDB 只读解析 |
+| `ext_formats.h` / `ext_common.cpp` | 五种新格式接口（USD 可读写）、zlib 解压 / ZIP 读写 / CRC32 / XML / 三角化公共底座 |
+| `fbx_io.cpp` / `dae_io.cpp` / `step_io.cpp` / `usdz_io.cpp` / `vdb_io.cpp` | FBX / COLLADA / STEP / OpenVDB 只读解析；USDZ-USDA 读写 |
 | `ext_demo.fbx/.dae/.step/.usdz/.vdb` | 五种新格式的回归夹具（前四种为同一 1×1 平面，VDB 为 4 体素） |
 | `step_brep_m3.step` / `gui_shots_step/shot_user_texture.png` | M3 六角螺母 B-rep 回归夹具 / 修复后 GUI 实拍（完整外形 + 孔壁） |
 | `texture_io.h/cpp` / `third_party/stb/` | 图片解码（vendored stb_image）、基础色贴图应用；`test_texture.obj/.mtl/.png` 为测试资源 |
@@ -493,7 +516,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `case_builder.h/cpp` | 配置解析（含 5 个颜色字段）、轮廓开孔、外壳与 5 种形状生成、分件生成 |
 | `math3d.h` | `Vec3` / `Mat4`（复用自 `blackhole_simulation`） |
 | `slicer.h/cpp` | 3D 切片引擎（三角-平面求交 / 轮廓缝合 / 外壳偏移 / 填充 / G-code·SVG·DXF / ini 解析） |
-| `selftest.cpp` | 193 项无头回归自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项 + 4 项 STEP B-rep + 11 项格式/孔壁/接缝专项，纳入 CMake 与构建脚本） |
+| `selftest.cpp` | 206 项无头回归自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项 + 4 项 STEP B-rep + 11 项格式/孔壁/接缝专项 + 16 项 USD 导出/网格处理专项，纳入 CMake 与构建脚本） |
 | `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图） |
 | `demo_model.ply/.off/.glb/.gltf` | 同一模型的四种新格式演示文件 |
 | `config.ini` / `config_*.ini` | 默认配置 + 示例（含 `config_round_cutout/slot.ini`、`config_colors.ini`） |

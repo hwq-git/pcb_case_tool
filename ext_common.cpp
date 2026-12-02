@@ -229,6 +229,88 @@ bool readZipFile(const std::string& path, std::vector<ZipEntry>& out, std::strin
     return readZipBytes(b,out,err);
 }
 
+static uint32_t sCrcTable[256];
+static void initCrcTable() {
+    static bool done=false;
+    if (done) return;
+    for (uint32_t i=0;i<256;++i) {
+        uint32_t c=i;
+        for (int k=0;k<8;++k) c=(c&1)?(0xEDB88320u^(c>>1)):(c>>1);
+        sCrcTable[i]=c;
+    }
+    done=true;
+}
+uint32_t crc32Bytes(const unsigned char* data, size_t n) {
+    initCrcTable();
+    uint32_t c=0xFFFFFFFFu;
+    for (size_t i=0;i<n;++i) c=sCrcTable[(c^data[i])&0xFFu]^(c>>8);
+    return c^0xFFFFFFFFu;
+}
+
+static void put16(std::vector<unsigned char>& b, uint16_t v) {
+    b.push_back((unsigned char)(v&0xFF)); b.push_back((unsigned char)(v>>8));
+}
+static void put32(std::vector<unsigned char>& b, uint32_t v) {
+    for (int i=0;i<4;++i) b.push_back((unsigned char)(v>>(8*i)));
+}
+
+bool writeZipStore(const std::string& path, const std::vector<ZipEntry>& entries,
+                   std::string* err) {
+    struct Central {
+        std::string name;
+        uint32_t crc, size, offset;
+    };
+    std::vector<unsigned char> bytes;
+    std::vector<Central> central;
+    for (size_t i=0;i<entries.size();++i) {
+        const ZipEntry& e=entries[i];
+        if (e.isDir) continue;
+        const std::string& name=e.name;
+        if (name.empty() || name.size()>65535) { if(err)*err="ZIP 条目名非法"; return false; }
+        uint32_t crc=crc32Bytes(e.data.empty()?0:&e.data[0], e.data.size());
+        uint32_t size=(uint32_t)e.data.size();
+        uint32_t localOff=(uint32_t)bytes.size();
+        // USDZ 要求每个文件的**数据起点** 64 字节对齐；用 local extra field 补齐。
+        size_t base=bytes.size()+30+name.size();
+        size_t pad=(64-(base%64))%64;
+        if (pad>0 && pad<4) pad+=64;             // extra field 至少 4 字节头
+        uint16_t extraLen=(uint16_t)pad;
+        put32(bytes,0x04034b50u); put16(bytes,20); put16(bytes,0); put16(bytes,0);
+        put16(bytes,0); put16(bytes,0);          // time / date
+        put32(bytes,crc); put32(bytes,size); put32(bytes,size);
+        put16(bytes,(uint16_t)name.size()); put16(bytes,extraLen);
+        bytes.insert(bytes.end(),name.begin(),name.end());
+        if (extraLen) {
+            put16(bytes,0xFFFF); put16(bytes,(uint16_t)(extraLen-4));
+            for (size_t k=4;k<extraLen;++k) bytes.push_back(0);
+        }
+        bytes.insert(bytes.end(),e.data.begin(),e.data.end());
+        Central c; c.name=name; c.crc=crc; c.size=size; c.offset=localOff;
+        central.push_back(c);
+    }
+    size_t cdOff=bytes.size();
+    for (size_t i=0;i<central.size();++i) {
+        const Central& c=central[i];
+        put32(bytes,0x02014b50u); put16(bytes,20); put16(bytes,20);
+        put16(bytes,0); put16(bytes,0); put16(bytes,0); put16(bytes,0);
+        put32(bytes,c.crc); put32(bytes,c.size); put32(bytes,c.size);
+        put16(bytes,(uint16_t)c.name.size()); put16(bytes,0); put16(bytes,0);
+        put16(bytes,0); put16(bytes,0); put32(bytes,0); put32(bytes,c.offset);
+        bytes.insert(bytes.end(),c.name.begin(),c.name.end());
+    }
+    size_t cdSize=bytes.size()-cdOff;
+    put32(bytes,0x06054b50u); put16(bytes,0); put16(bytes,0);
+    put16(bytes,(uint16_t)central.size()); put16(bytes,(uint16_t)central.size());
+    put32(bytes,(uint32_t)cdSize); put32(bytes,(uint32_t)cdOff); put16(bytes,0);
+
+    std::ofstream f=saveMeshFile(path,std::ios::binary);
+    if (!f) { if(err)*err="无法写入 ZIP: "+path; return false; }
+    if (!bytes.empty()) f.write((const char*)&bytes[0],(std::streamsize)bytes.size());
+    f.close();
+    if (!f) { if(err)*err="ZIP 写入失败: "+path; return false; }
+    return true;
+}
+
 void triangulatePolygon(const std::vector<Vec3>& pts, std::vector<int>& out) {
     out.clear();
     size_t n=pts.size();

@@ -5,6 +5,27 @@
 
 ---
 
+## 本轮：USD 导出与网格处理改进（2026-12-02，分支 `dev/vdb-usd-mesh-opt`）
+
+**背景**：按用户要求阅读 OpenVDB / OpenUSD 规范与 MeshLab / meshoptimizer / Fast Quadric Mesh Simplification 算法，检查支持面并尽可能补导出、优化网格处理。自检 **193 → 206** 项。
+
+| 变更 | 文件 / 说明 |
+|---|---|
+| USD 导出：`saveUSDA` / `saveUSDZ`，写 `points/normals/faceVertexCounts/faceVertexIndices/primvars:st`，`upAxis="Y"` / `metersPerUnit=1` | `usdz_io.cpp` |
+| ZIP Store 写出 + CRC32，USDZ 每个文件数据起点 64 字节对齐、USDA 为第一条目 | `ext_common.cpp/h` |
+| 写出分派扩展为 9 种格式（+ `.usda` / `.usd` / `.usdz`），保存对话框新增过滤器 | `mesh_io.cpp` |
+| 简化颜色 bug：不再把体素簇 ID 当顶点索引取色 | `mesh.cpp` |
+| 简化保边界：开放边端点独立聚类，避免孔洞/接缝塌边（MeshLab / meshoptimizer border 思想） | `mesh.cpp` |
+| 角度加权重算法线 `computeNormalsAngleWeighted` | `mesh.cpp/h` |
+| 显式补洞 `fillMeshHoles`（开放边串环 → 耳切 → 方向校正 → 重算法线，默认不调用） | `mesh.cpp/h` |
+| 13 项 USD 往返 / ZIP 结构断言 + 5 项网格处理断言 | `selftest.cpp` |
+
+**VDB 导出结论**：暂不实现。现有 `loadVDB` 是体素立方体表面而非 marching-cubes 等值面；合规 OpenVDB 文件需完整 GridDescriptor→root→internal→leaf 树编码与 level-set 语义，本机无 OpenVDB 库可交叉验证，手写“自产自销”文件不可称为 VDB 导出。详见 `PROJECT_STATUS.md` 3.21。
+
+**验证**：主构建与 `-DPCB_ENABLE_IMGUI=OFF` 均 **206 / 206**；导出的 M3 螺母 USDZ 在 GUI 中正常打开（2623 面，`gui_shots_usd/shot_user_texture.png`）。
+
+---
+
 ## 本轮：Release v1.0.1 与依赖补全（2026-12-02）
 
 **现象**：v1.0.0 的两个包漏带 MinGW C++ 运行时 DLL；软件渲染版还漏带 Mesa 依赖链，在未装 MSYS2 的机器上无法启动。
