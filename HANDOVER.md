@@ -3,7 +3,7 @@
 > **用途**：新分支 / 新会话的接手入口。读完本文再动手；完整历史、踩坑与文件索引见 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)。
 > **分支**：`main`，HEAD `b7dddc5`，已推送到 GitHub：`https://github.com/hwq-git/pcb_case_tool`（origin）。
 > **发布时间**：2026-12-01，Release `v1.0.0`（硬件加速版 + 软件渲染版）。
-> **更新时间**：2026-12-01（STEP B-rep 孔壁修复、格式审计、192 项自检、Release v1.0.0）。
+> **更新时间**：2026-12-02（STEP 跨接缝圆锥面缺面修复、193 项自检、背面实拍；Release v1.0.0）。
 
 ---
 
@@ -56,7 +56,7 @@
 
 ```bash
 cd pcb_case_tool
-./build_mingw.sh                   # 编译 + 192 项自检 + 复制 exe
+./build_mingw.sh                   # 编译 + 193 项自检 + 复制 exe
 ./run.sh                           # 软件渲染启动（llvmpipe），必须走脚本
 ./run.sh config_colors.ini         # 彩色外壳演示
 ./run.sh demo_model.ply demo_model.glb
@@ -69,16 +69,17 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui
 1. **必须 `./run.sh` 启动**：直接双击 exe 可能走错误 OpenGL 后端而黑屏。硬件加速机器用 GPU 包里的 `run_gpu.bat` / 去掉 `GALLIUM_DRIVER` 的脚本。
 2. **编译前关掉正在运行的 `pcb_case.exe`**：exe 被占用时复制失败，会一直跑旧版本。
 3. `build_mingw.sh` 开头 `rm -rf build`：临时脚本放项目根目录，别放 build/。
-4. 构建脚本在复制 exe 前跑 `selftest.exe`（**192 项**），失败即中断、exe 不更新——这是设计不是故障。
+4. 构建脚本在复制 exe 前跑 `selftest.exe`（**193 项**），失败即中断、exe 不更新——这是设计不是故障。
 5. ImGui 后端**不能调用 `glfwSet*Callback`**（本机 `glfw3.dll` 会段错误）；事件从 `main.cpp` 回调显式转发给 `UiPanel::onKey/onChar/onMouse/onCursor/onScroll`。`UiPanel::init` 传 `GLFWwindow*`，不是 HWND。
 
 ---
 
 ## 5. 验证状态
 
-- `./build_mingw.sh`：**192 / 192**；`-DPCB_ENABLE_IMGUI=OFF` 降级构建同样 **192 / 192**。
+- `./build_mingw.sh`：**193 / 193**；`-DPCB_ENABLE_IMGUI=OFF` 降级构建同样 **193 / 193**。
 - STEP 专项：`step_brep_m3.step` 加载 21 个面，包围盒约 6.35 × 5.5 × 2.4 mm，体积约 46 mm³，孔壁三角形 980 个；断言覆盖孔壁存在性、非锥化、尺寸与通孔。
 - GUI 实拍：`gui_shots_step/shot_user_texture.png`（斜视）与 `shot_step_front.png`（正视）均可见完整孔内壁；`gui_capture.py` 的 `step_front` 场景可复现正视角。
+- 跨接缝圆锥面修复：`gui_shots_step_back/shot_user_texture.png`、`shot_step_front.png`、`shot_step_back.png`（新 `step_back` 场景）均无缺面；自检新增“外表面朝内三角形=0”断言。
 - 其他实拍：`gui_shots_ext/`（五格式）、`gui_shots_texture*/`（贴图修复）、`gui_shots_skin/`（蒙皮）、`gui_shots_slice/`（切片）等。
 - 参考实现：IfcOpenShell 的 IFC 用 C++ `ifcparse` 解析，几何交给 OpenCascade C++ 的 BRepMesh；本项目未引入 OCCT，借鉴“按面独立网格化”思路处理圆柱孔壁。tinygltf 用于 glTF accessor/拓扑参考，assimp 用于 FBX/DAE/USD 单位与上轴参考。
 
@@ -127,6 +128,6 @@ python gui_capture.py gui_shots_slice slice slice_export slice_imgui
 | `case_builder.h/cpp` | 配置解析、轮廓开孔、5 种形状、分件生成 |
 | `hud.h/cpp` / `file_dialog.h/cpp` | GDI 文字 HUD / Windows 原生文件对话框 |
 | `slicer.h/cpp` | 切片引擎、轮廓缝合/偏移、G-code/SVG/DXF |
-| `selftest.cpp` / `gui_capture.py` | 192 项无头自检 / GUI 实拍（含 `step_front` 场景） |
+| `selftest.cpp` / `gui_capture.py` | 193 项无头自检 / GUI 实拍（含 `step_front` / `step_back` 场景） |
 | `config*.ini` / `demo_model.*` / `test_texture.*` | 默认与示例配置、演示模型与贴图资源 |
 | `PROJECT_STATUS.md` / `HANDOVER.md` / `CHANGELOG.md` | 详细状态、本文、变更说明 |

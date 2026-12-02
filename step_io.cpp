@@ -591,6 +591,17 @@ static bool sameUV(const DVec2& a, const DVec2& b) {
     return std::fabs(a.x-b.x) < UV_EPS && std::fabs(a.y-b.y) < UV_EPS;
 }
 
+// 圆锥/圆柱面的 u 是角度，参数域以 2π 为周期。同一条边跨过接缝时，
+// surfaceInverse 会把相邻点的 u 从 0 附近跳到 2π 附近；耳切把这些点当成
+// 相距一整圈，连出横跨整个参数域的假边，三角化结果自交且部分面朝里。
+// 按相邻点把 u 展开到连续的分支（差值落在 ±π 内），再三角化。
+static void unwrapLoopU(std::vector<DVec2>& p) {
+    for (size_t i = 1; i < p.size(); ++i) {
+        double delta = angleDelta(p[i-1].x, p[i].x);
+        p[i].x = p[i-1].x + delta;
+    }
+}
+
 static void samplePcurve(const EntityMap& em, const ParamSurface& surf,
                          int pcurveId, int curve3d, const Vec3& p1, const Vec3& p2,
                          std::vector<DVec2>& out) {
@@ -928,6 +939,11 @@ static bool resolveLoopUV(const EntityMap& em, const ParamSurface& surf,
         if (reverse) std::reverse(seg.begin(), seg.end());
         for (size_t k = 0; k < seg.size(); ++k)
             if (out.empty() || !sameUV(out.back(), seg[k])) out.push_back(seg[k]);
+    }
+    // 先展开接缝两侧的 u，否则闭合点实际相差 2π，sameUV 检测不到。
+    if (surf.kind != 0 && out.size() >= 3) {
+        unwrapLoopU(out);
+        if (sameUV(out.front(), out.back())) out.pop_back();
     }
     if (out.size() >= 2 && sameUV(out.front(), out.back())) out.pop_back();
     // 整圆 + 缝边组成的环在参数域具有 2π 周期性；若两侧被折到同一 u，

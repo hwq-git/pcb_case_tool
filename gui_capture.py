@@ -293,7 +293,7 @@ def main():
             app = App(["test_color_model.obj"])
         elif scene == "color_vc":
             app = App(["test_vertex_color.obj"])
-        elif scene in ("user_texture", "step_front"):
+        elif scene in ("user_texture", "step_front", "step_back"):
             raw = os.environ.get("PCB_CAPTURE_FILES", "")
             paths = [p for p in raw.split(";") if p]
             if not paths:
@@ -302,6 +302,9 @@ def main():
             if scene == "step_front":
                 # 默认 yaw=0.7 / pitch=0.32，拖回 yaw=0 / pitch=0 的正视图
                 drag(-88, -40)
+            elif scene == "step_back":
+                # 从默认视角转到背面（yaw 约 -2.4），检查背面倒角是否有缺面
+                drag(-390, -40)
         else:
             raise ValueError("未知场景 " + scene)
         try:
@@ -387,6 +390,8 @@ def main():
                 app.shot(os.path.join(out, "shot_user_texture.png"))
             elif scene == "step_front":
                 app.shot(os.path.join(out, "shot_step_front.png"))
+            elif scene == "step_back":
+                app.shot(os.path.join(out, "shot_step_back.png"))
             elif scene == "formats":
                 exts = ("ply", "off", "glb", "gltf")
                 paths = [os.path.join(ROOT, "demo_model." + e) for e in exts]

@@ -820,6 +820,19 @@ int main() {
             }
             std::printf("    孔壁三角形=%d\n", boreWall);
             ok(boreWall > 40, "STEP 圆柱孔壁实际生成了足够三角形");
+            // 跨接缝的圆锥倒角若在参数域被折回 0/2π 两侧，耳切会生成自交的
+            // 三角带，其中一部分法线朝里、渲染时被背面剔除（背面出现三角缺口）。
+            int inwardOuter = 0;
+            for (size_t i = 0; i < nut.idx.size(); i += 3) {
+                Vec3 a=nut.pos[nut.idx[i]], b=nut.pos[nut.idx[i+1]], c=nut.pos[nut.idx[i+2]];
+                Vec3 mid=(a+b+c)*(1.0f/3.0f);
+                float rr=std::sqrt(mid.x*mid.x+mid.y*mid.y);
+                if (rr <= 1.7f) continue;              // 孔壁三角面本来就该朝内
+                Vec3 n=normalize(cross(b-a,c-a));
+                if (dot(n, mid-Vec3(0,0,1.2f)) < 0) ++inwardOuter;
+            }
+            std::printf("    外表面朝内三角形=%d\n", inwardOuter);
+            ok(inwardOuter == 0, "STEP 圆锥面跨接缝后所有外表面仍朝外（背面无缺面）");
         }
     }
 
