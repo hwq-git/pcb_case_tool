@@ -3,7 +3,7 @@
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
 > **接手入口**：`HANDOVER.md`（`main` 分支，已推送 GitHub）。本文保留完整历史与细节。
 > **更新时间**：2026-12-02（修复 STEP 跨接缝圆锥面缺面；193 项自检；背面实拍；Release v1.0.0 双版本）
-> **Git 状态**：`main` 分支，本地 HEAD `cb006a6`（跨接缝圆锥面缺面修复，待用户本地推送；远端已在 `9e42d62`）；Release `v1.0.0`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.0 （GPU / Software 两个 zip）；历史修复 `5984a3c`（STEP B-rep 曲面与内孔修复，178→182 项）、`1bc6379`（新格式同步）、`45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
+> **Git 状态**：`main` 分支，HEAD `ceae0b5`（已推送 origin，含跨接缝圆锥面缺面修复）；最新 Release `v1.0.1`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.1 （GPU / Software 两个 zip，完整依赖）；历史 Release `v1.0.0`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.0 ；历史修复 `5984a3c`（STEP B-rep 曲面与内孔修复，178→182 项）、`1bc6379`（新格式同步）、`45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
 
@@ -319,6 +319,19 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 
 **踩坑**：先怀疑背面剔除开关或单面绕序，实际是**参数域接缝展开**问题——判断依据是统计“每个面三角形法线相对实体中心朝内/朝外”，单个面 31/44 朝内而其它面全部朝外，直接锁定该面；比肉眼看截图可靠。
 
+### 3.20 Release v1.0.1 与依赖审计（2026-12-02）
+
+**现象**：v1.0.0 的两个 zip 只带了 `glew32/glfw3/zlib1`，漏了 `libgcc_s_seh-1.dll`、`libstdc++-6.dll`、`libwinpthread-1.dll`；软件渲染版还漏了 Mesa 的整条依赖链（`libgallium_wgl.dll` → `libLLVM-23.dll` 等）。在未装 MSYS2 的机器上会启动失败。
+
+| 版本 | 随包 DLL 闭包 | zip 大小 |
+|---|---|---|
+| 硬件加速版 | glew32 / glfw3 / zlib1 + MinGW C++ 运行时 3 个（共 6 个 DLL） | 2.3 MB |
+| 软件渲染版 | 上述 6 个 + Mesa `opengl32.dll` 及 11 个依赖 DLL（共 18 个 DLL） | 53.8 MB |
+
+**验证**：`objdump -p` 递归扫描两个包内所有 DLL 的导入表，缺失依赖均为 0；用干净 PATH（仅 `C:\Windows\System32;C:\Windows`，无 MSYS2）启动软件版，`gui_shots_step_back/shot_release_software_clean_path.png` 正常渲染 M3 螺母。GPU 版刻意不附 Mesa `opengl32.dll`，使用系统 OpenGL 3.3 Core。
+
+**踩坑**：`git push` 在本机走 schannel 会 TLS 握手失败；`git -c http.sslBackend=openssl push origin main` 可正常推送，凭据由 Git Credential Manager 提供。
+
 ---
 
 ## 4. 未完成 / 已知限制
@@ -428,6 +441,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | `de4225e` | 修复 STEP 孔壁锥化，参考 assimp/tinygltf/IfcOpenShell 审计格式，新增 9 项专项自检（191 项） |
 | `b8b5651` | 按 OCCT 面网格思路补齐圆柱孔壁，新增 1 项孔壁专项自检（192 项） |
 | `cb006a6` | STEP 跨接缝圆锥面 u 展开修复 + 背面缺面断言 + `step_back` 实拍场景（193 项） |
+| `ceae0b5` | 文档同步；随后 Release v1.0.1（补全两个包的 DLL 依赖闭包） |
 
 ---
 

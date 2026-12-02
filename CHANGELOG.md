@@ -5,6 +5,20 @@
 
 ---
 
+## 本轮：Release v1.0.1 与依赖补全（2026-12-02）
+
+**现象**：v1.0.0 的两个包漏带 MinGW C++ 运行时 DLL；软件渲染版还漏带 Mesa 依赖链，在未装 MSYS2 的机器上无法启动。
+
+| 变更 | 结果 |
+|---|---|
+| 用 `objdump -p` 递归计算导入表闭包，按闭包重建两个发布包 | GPU 版 6 个 DLL / 2.3 MB；软件版 18 个 DLL / 53.8 MB |
+| 软件版补齐 `libgallium_wgl.dll`、`libLLVM-23.dll`、`libSPIRV-Tools.dll` 等 Mesa 依赖 | 干净 PATH（无 MSYS2）启动实拍正常渲染 |
+| 修复 README 中 GPU 包误写 `run_software.bat` 的说明 | 两包说明各自独立 |
+
+**验证**：包内依赖递归扫描缺失为 0；干净 PATH 实拍 `gui_shots_step_back/shot_release_software_clean_path.png` 与本地一致。
+
+---
+
 ## 本轮：STEP 跨接缝圆锥面缺面修复（2026-12-02）
 
 **现象**：用户打开 `D:/Backup/Downloads/M3.step`（M3 六角螺母）并转到背面时，一个倒角处有黑色三角缺口。自检 **192 → 193** 项。
