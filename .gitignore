@@ -18,6 +18,7 @@ selftest_slice.*
 slice_output.*
 tmp_*
 gui_shots*/
+test_reports/
 gui_extra.obj
 my_custom_name.obj
 *.log
