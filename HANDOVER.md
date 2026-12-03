@@ -110,6 +110,7 @@ python full_check.py               # 全功能 + 资源占用检测，产出 tes
 - STEP 装配专项：`ext_assembly.step`（完整 CDSR/NAUO 链）子件平移到 **x=10..11**；`ext_assembly_plain.step`（无 NAUO）同样定位但 HUD 提示「方向按默认顺序推断」；`ext_assembly_rev.step`（rep_1=装配体）不取逆后仍在 **x=10..11**。
 - **真实 CAD 文件专项（本轮新增，最重要）**：`sw_wobble.step` = SolidWorks 2019 导出的装配体（英寸单位、全程无 PCURVE、6 个铆钉实例）。断言：能打开、X 跨度 **203.20mm**（8 英寸）、总高 **305.9mm**（未应用装配变换时是 362mm）、三角形 > 15000、B 样条曲面缺面如实报数。该文件由 `tools/fetch_real_samples.py` 下载，**不入库**（体积 + 第三方版权），自检检测不到就打印「[跳过]」。
 - 真实文件交叉核对（人工，一次性）：10 个 `ITEM_DEFINED_TRANSFORMATION` 的平移与文件里装配 rep 的 11 个 `AXIS2_PLACEMENT_3D` 原点**逐个相等（10/10）**——这是判定变换方向没搞反的依据，比任何手写夹具都硬。
+- 真实装配体 GUI 实拍（人工）：`gui_shots_real/shot_real_front.png` / `shot_real_top.png` / `shot_real_back.png`——碗形底座 + 中央管 + 盘内 6 条肋连续闭合，无整块缺失；HUD 显示 `19907 三角形` 与「13 个面未导入」黄字警告。**拍大模型要设 `PCB_CAPTURE_WAIT=7`**，默认 2 秒只能拍到空白窗口（llvmpipe 首帧没画完）。装配结构：4 个独立零件 + 6 个 `Push In Rivet` 实例（NAUO5~10 同指 child PD `#36`，各有独立 CDSR），其中铆钉体积小、在当前缩放下肉眼难辨，靠上面的数值核对而非视觉。
 - STEP 专项：`step_brep_m3.step` 加载 21 个面，包围盒约 6.35 × 5.5 × 2.4 mm，体积约 46 mm³，孔壁三角形 980 个。
 - GUI 实拍：`gui_shots_assembly/shot_default.png`（本轮重建后 704 三角形，盒体/顶盖/柱完整）；`gui_shots_fix1/`（`shot_default.png` / `shot_slice.png` / `shot_connector.png` / `shot_connector_front.png`）；历史实拍见 `gui_shots_step/`、`gui_shots_ext/`、`gui_shots_texture*/`、`gui_shots_skin/`、`gui_shots_slice/`、`gui_shots_usd/`。
 - 综合检测：`full_check.py` 上一轮结果见 `test_reports/20261202_154342/report.md`（当时 206 项）；本轮改动后**建议重跑一次**。

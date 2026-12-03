@@ -257,7 +257,9 @@ class App:
         if not self.hwnd:
             raise RuntimeError("窗口未出现")
         user32.SetForegroundWindow(self.hwnd)
-        time.sleep(2.0)     # 等 llvmpipe 完成首帧
+        # 默认 2s 够看外壳（704 面）；真实 STEP 装配体（约 2 万面）在 llvmpipe 上
+        # 解析 + 首帧会超时，之后拍到的是窗口背景色。用 PCB_CAPTURE_WAIT 调大。
+        time.sleep(float(os.environ.get("PCB_CAPTURE_WAIT", "2.0")))
         print("  窗口 HWND:", self.hwnd)
 
     def shot(self, path):

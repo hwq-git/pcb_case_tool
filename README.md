@@ -227,9 +227,11 @@ python gui_capture.py gui_shots   # 启动窗口、模拟按键/多文件拖放/
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板开关 + 四种新格式并排加载
 python full_check.py                  # 全功能 + 资源占用检测，产出 test_reports/<时间戳>/report.md
 python full_check.py --quick          # 跳过 GUI 场景，只跑自检 + 资源采样
+python tools/fetch_real_samples.py    # 下载真实 SolidWorks 装配体样本（不入库，自检据此跑 5 条真实文件断言）
+PCB_CAPTURE_WAIT=7 PCB_CAPTURE_FILES=sw_wobble.step python gui_capture.py gui_shots_real step_front  # 真实装配体实拍
 ```
 
-`build_mingw.sh` 每次编译都会自动跑 `selftest`，失败即中断构建。`full_check.py` 仅用 Python 标准库 + Windows API，采样 CPU/RSS/提交内存/句柄，自动归档 18 个 GUI 场景截图与原始日志。
+`build_mingw.sh` 每次编译都会自动跑 `selftest`，失败即中断构建。`full_check.py` 仅用 Python 标准库 + Windows API，采样 CPU/RSS/提交内存/句柄，自动归档 18 个 GUI 场景截图与原始日志。**打开大模型（约 2 万面以上）实拍时用 `PCB_CAPTURE_WAIT` 把首帧等待从默认 2 秒调大**，否则 llvmpipe 还没画完就截，得到的是空白窗口。
 
 ## 已知限制
 
