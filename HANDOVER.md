@@ -1,9 +1,9 @@
 # PCB Case Tool — 接手文档
 
 > **用途**：新分支 / 新会话的接手入口。读完本文再动手；完整历史、踩坑与文件索引见 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)，逐次变更见 [`CHANGELOG.md`](CHANGELOG.md)。
-> **分支**：`main`，HEAD `def3ed5`（**本地领先 origin/main 1 个提交，尚未推送**；两端差异见第 3 节）。
+> **分支**：`main`，HEAD `1ee0635`（**已推送 origin/main**）。本轮「真实 SolidWorks 文件验证」改动尚未提交，见 `git status`。
 > **最新发布**：2026-12-02，Release `v1.0.2`（硬件加速版 + 软件渲染版）。`def3ed5` 之后的改动**尚未进 Release**。
-> **更新时间**：2026-12-03（STEP 装配变换 + 连接器库 + CI 批次，**230 项自检**）。
+> **更新时间**：2026-12-03（真实 CAD 文件验证批次，**235 项自检**）。
 
 ---
 
@@ -24,7 +24,7 @@
 
 - **3D 查看**：STL / OBJ / PLY / OFF / glTF 2.0 / GLB / USDZ / USDA / USD 读写（`.usd` 限文本层，二进制 crate 明确报错）；FBX 7.x / DAE / STEP(STP) / VDB 只读。共 **14 个读取扩展名（12 类格式）、9 个导出格式**。
 - **glTF/GLB**：`byteStride` / `normalized` / `sparse` accessor，`TRIANGLES` / `TRIANGLE_STRIP` / `TRIANGLE_FAN`，基础色贴图，CPU 蒙皮静止姿态（不播动画）。
-- **STEP B-rep**：AP203/214 实用子集——PLANE / 圆柱 / 圆锥参数面、PCURVE（LINE/CIRCLE/B 样条）、带孔端面三角化、圆柱孔壁按面网格生成。**单位**：读全局 `SI_UNIT` 前缀与 `INCH/FOOT/MIL` 并换算到 mm。**装配**：识别 `ITEM_DEFINED_TRANSFORMATION`，按 `CONTEXT_DEPENDENT_SHAPE_REPRESENTATION → PRODUCT_DEFINITION_SHAPE → NEXT_ASSEMBLY_USAGE_OCCURRENCE` 判定父子后应用变换（rep 顺序反转时按 NAUO 取逆）；多级装配按 rep 图累乘。缺 NAUO 时按 STEP 默认顺序推断并在 HUD 提示。未支持曲面 / 无法解析的装配 / MAPPED_ITEM 实例都会计数并经 `lastLoadWarning()` 在状态栏 + HUD 黄字说明，不静默。
+- **STEP B-rep**：AP203/214 实用子集——PLANE / 圆柱 / 圆锥 / **球面 / 环面**参数面，带孔端面三角化，圆柱孔壁按面网格生成。**边曲线有两条路径**：优先 PCURVE；文件里没有 PCURVE 时（SolidWorks 全部如此）直接采样三维 `LINE/CIRCLE/B_SPLINE_CURVE_WITH_KNOTS` 再反投影到参数域。**单位**：读全局 `SI_UNIT` 前缀与 `INCH/FOOT/MIL` 并换算 mm（匹配已容忍空格，且英制优先于 `SI_UNIT($,.METRE.)`）。**装配**：`ITEM_DEFINED_TRANSFORMATION` + NAUO 判定父子，`P1·P2⁻¹` 直接是「子→父」，**不要整体取逆**；同一零件被多次引用时按实例展开（6 个铆钉各出一份）；`SHAPE_REPRESENTATION ↔ ADVANCED_BREP_SHAPE_REPRESENTATION` 的别名关系会把变换传播到真正带面的 rep。未支持曲面（仅剩 B 样条曲面）/ `MAPPED_ITEM` 会计数并经 `lastLoadWarning()` 在状态栏 + HUD 黄字说明。
 - **FBX / DAE / USD 元数据**：读取 FBX `GlobalSettings.UnitScaleFactor` / `UpAxis`、DAE `<unit meter>` / `<up_axis>`、USD `metersPerUnit` / `upAxis`，统一施加缩放与 Z/X-up→Y-up 转换；无元数据的旧文件保持原行为。**FBX 新增**：沿父链累乘 `Lcl` 变换（带环保护），嵌套层级不再错位。
 - **贴图**：OBJ+MTL `map_Kd`、glTF 基础色贴图（vendored stb_image）、独立图片与模型一起打开；V 方向按格式区分：glTF 不翻转，OBJ/Blender 翻转。
 - **参数化外壳**：`config.ini` 控制板尺寸、安装孔、矩形/圆/椭圆/多边形开孔；5 种形状预设；底盒与顶盖分件导出。
@@ -70,7 +70,7 @@
 
 ```bash
 cd pcb_case_tool
-./build_mingw.sh                   # 编译 + 全量自检（当前 230 项）+ 复制 exe
+./build_mingw.sh                   # 编译 + 全量自检（当前 235 项）+ 复制 exe
 ./run.sh                           # 软件渲染启动（llvmpipe），必须走脚本
 ./run.sh config_colors.ini         # 彩色外壳演示
 ./run.sh demo_connector.ini        # 连接器开口演示（前面板 USB-C）
@@ -78,6 +78,7 @@ cd pcb_case_tool
 ./build/pcb_case.exe --formats     # 打印真实格式表（文档校验数据源）
 python gui_capture.py gui_shots_check default slice step_front
 python tools/check_docs.py         # 文档一致性校验，17 项
+python tools/fetch_real_samples.py # 下载真实 SolidWorks 装配体（可选，自检据此跑 5 条真实文件断言）
 python full_check.py               # 全功能 + 资源占用检测，产出 test_reports/<时间戳>/report.md
 ```
 
@@ -86,7 +87,7 @@ python full_check.py               # 全功能 + 资源占用检测，产出 tes
 1. **必须 `./run.sh` 启动**：直接双击 exe 可能走错误 OpenGL 后端而黑屏。硬件加速机器用 GPU 包里的 `run_gpu.bat` / 去掉 `GALLIUM_DRIVER` 的脚本。
 2. **编译前关掉正在运行的 `pcb_case.exe`**：exe 被占用时复制失败，会一直跑旧版本。
 3. `build_mingw.sh` 开头 `rm -rf build`：临时脚本放项目根目录，别放 build/。
-4. 构建脚本在复制 exe 前跑 `selftest.exe`，失败即中断、exe 不更新——这是设计不是故障。**项数以输出为准，不要在文档里写死**（历史教训：文档写 178 / 206，代码早已 230）。
+4. 构建脚本在复制 exe 前跑 `selftest.exe`，失败即中断、exe 不更新——这是设计不是故障。**项数以输出为准，不要在文档里写死**（历史教训：文档写 178 / 206 / 230，代码早已 235）。
 5. ImGui 后端**不能调用 `glfwSet*Callback`**（本机 `glfw3.dll` 会段错误）；事件从 `main.cpp` 回调显式转发给 `UiPanel::onKey/onChar/onMouse/onCursor/onScroll`。`UiPanel::init` 传 `GLFWwindow*`，不是 HWND。
 6. 改完文档/格式相关代码，**跑一次 `tools/check_docs.py`**：它会用 `--formats` 的真实输出反向校验 README/TUTORIAL/界面文案，防止数字再次漂移。
 
@@ -94,7 +95,7 @@ python full_check.py               # 全功能 + 资源占用检测，产出 tes
 
 ## 5. 验证状态（2026-12-03）
 
-- `./build_mingw.sh`：**230 / 230**；`-DPCB_ENABLE_IMGUI=OFF` 降级构建同样全绿；两者在 GitHub Actions 上均通过。
+- `./build_mingw.sh`：**235 / 235**（其中 5 项是真实 SolidWorks 文件断言，需先跑 `tools/fetch_real_samples.py`，否则打印「[跳过]」）；`-DPCB_ENABLE_IMGUI=OFF` 降级构建同样全绿；两者在 GitHub Actions 上均通过。
 - `python tools/check_docs.py`：**17 项通过**（14 读 / 9 写 / 8 过滤器 / 11 份配置 / 界面文案含 usda / 无过期数字）。
 - 本轮新增断言（均已通过）：
   - 文本 `.usd` 经 `loadMeshAuto` 正常加载；二进制 crate 被拒绝且 err 含 `crate`。
@@ -106,7 +107,9 @@ python full_check.py               # 全功能 + 资源占用检测，产出 tes
   - 顶盖唇边高度与 4 段几何；分件导出顶盖 minY≈0。
   - `connector` 各型号开口尺寸、越界报错、未知型号报错。
   - `export_original_coords=1` 不居中/不贴地/不并排。
-- STEP 装配专项（本轮新增）：`ext_assembly.step`（完整 CDSR/NAUO 链）子件平移到 **x=10..11**；`ext_assembly_plain.step`（无 NAUO）同样定位但 HUD 提示「方向按默认顺序推断」；`ext_assembly_rev.step`（rep_1=装配体）按 NAUO 取逆后仍在 **x=10..11**。
+- STEP 装配专项：`ext_assembly.step`（完整 CDSR/NAUO 链）子件平移到 **x=10..11**；`ext_assembly_plain.step`（无 NAUO）同样定位但 HUD 提示「方向按默认顺序推断」；`ext_assembly_rev.step`（rep_1=装配体）不取逆后仍在 **x=10..11**。
+- **真实 CAD 文件专项（本轮新增，最重要）**：`sw_wobble.step` = SolidWorks 2019 导出的装配体（英寸单位、全程无 PCURVE、6 个铆钉实例）。断言：能打开、X 跨度 **203.20mm**（8 英寸）、总高 **305.9mm**（未应用装配变换时是 362mm）、三角形 > 15000、B 样条曲面缺面如实报数。该文件由 `tools/fetch_real_samples.py` 下载，**不入库**（体积 + 第三方版权），自检检测不到就打印「[跳过]」。
+- 真实文件交叉核对（人工，一次性）：10 个 `ITEM_DEFINED_TRANSFORMATION` 的平移与文件里装配 rep 的 11 个 `AXIS2_PLACEMENT_3D` 原点**逐个相等（10/10）**——这是判定变换方向没搞反的依据，比任何手写夹具都硬。
 - STEP 专项：`step_brep_m3.step` 加载 21 个面，包围盒约 6.35 × 5.5 × 2.4 mm，体积约 46 mm³，孔壁三角形 980 个。
 - GUI 实拍：`gui_shots_assembly/shot_default.png`（本轮重建后 704 三角形，盒体/顶盖/柱完整）；`gui_shots_fix1/`（`shot_default.png` / `shot_slice.png` / `shot_connector.png` / `shot_connector_front.png`）；历史实拍见 `gui_shots_step/`、`gui_shots_ext/`、`gui_shots_texture*/`、`gui_shots_skin/`、`gui_shots_slice/`、`gui_shots_usd/`。
 - 综合检测：`full_check.py` 上一轮结果见 `test_reports/20261202_154342/report.md`（当时 206 项）；本轮改动后**建议重跑一次**。
@@ -128,7 +131,8 @@ python full_check.py               # 全功能 + 资源占用检测，产出 tes
 - 无回抽 / 多材料 / 支撑 / 速度分层 / 桥接；填充为单向光栅；无 3MF 导出、无打印时间/耗材估算。G-code 是几何骨架，生产前请在专业切片软件核对。
 
 **格式**
-- STEP：不读 B 样条 / NURBS 曲面（会明确提示丢面数）；装配只处理 `ITEM_DEFINED_TRANSFORMATION`，**`CARTESIAN_TRANSFORMATION_OPERATOR_3D` 等其它算子记为未解析并提示**；`MAPPED_ITEM` 实例不展开（同一零件多处引用只显示一次）；rep 图有环时取一个根并跳过重复边。夹具 `ext_assembly*.step` 是手写的标准结构，能证明层级与矩阵方向正确，但**不能替代真实 CAD 导出器样本**。
+- STEP：曲面覆盖 PLANE / 圆柱 / 圆锥 / 球面 / 环面；**B 样条曲面（`B_SPLINE_SURFACE_WITH_KNOTS`）仍不读**，会明确提示丢面数。装配只处理 `ITEM_DEFINED_TRANSFORMATION`，`CARTESIAN_TRANSFORMATION_OPERATOR_3D` 等其它算子记为未解析并提示；`MAPPED_ITEM` 不展开；rep 图有环时按深度 + 实例上限截断。**方向假设**：`ITEM_DEFINED_TRANSFORMATION` 的 item1 是父坐标系里的放置、item2 是零件基准（SolidWorks 实测 10/10 成立），其它导出器若相反会整体错位——目前无自动判别。
+- 真实文件覆盖度：只在 **SolidWorks 2019/2025** 与 EUCLID(1998) 上验过；CATIA / NX / Creo / FreeCAD 的导出尚未实测。
 - FBX：不支持 6.x / 骨骼动画 / NURBS；只累乘 `Lcl`（不处理 `PreRotation` / `PostRotation` 的全组合）。
 - DAE：不读完整材质与控制器（蒙皮权重不参与）。
 - USDZ / USDA / USD：只认 USDA 文本层，USDC 二进制 crate 明确报错。
@@ -151,13 +155,14 @@ python full_check.py               # 全功能 + 资源占用检测，产出 tes
 ## 7. 下一步建议（按性价比）
 
 1. **先 push `def3ed5` 并盯一次 CI**：这是唯一能证明 CI 文件可用的方式；失败大概率在 MSYS2 包列表/缓存键。
-2. **真实 STEP 装配样本**：找 SolidWorks / FreeCAD / CATIA 各导出一个多体装配，验证 rep 层级、`SRRReversed` 与多级嵌套；顺带补 `CARTESIAN_TRANSFORMATION_OPERATOR_3D`。
-3. **外壳走向可制造**：螺丝柱贯穿到顶盖 + 顶盖沉头孔、壁厚抽壳、圆角/倒角、卡扣。当前是「示意壳」，不是「能锁的零件」。
-4. **真实格式夹具集**：每个格式 3 个样本（混合单位、装配、多材质、凹轮廓），把「支持」从 dispatch 级提升到文件级。
-5. **切片器升级**：层间交替角度、轮廓/填充搭接、回抽与首层附加实心、3MF 导出、时间/耗材估算；offset 若要彻底正确再考虑 vendored Clipper2（会打破零几何依赖，需评估）。
-6. **「PCB 到手即壳」闭环**：导入 KiCad/Altium 板 STEP 或板轮廓 DXF + 元件高度表 → 自动生成开孔与柱位。这是相对 Blender/FreeCAD 的真正差异化。
-7. **UI/跨平台**：HUD 从 GDI 迁到 ImGui 文本、文件对话框抽抽象层，解除 Windows 锁定；ImGui 面板加「保存参数到新 ini」。
-8. **发布自动化**：把 Release 打包/上传脚本化，避免手工复制 DLL。
+2. **更多导出器样本**：CATIA / NX / Creo / FreeCAD 各导一个多体装配，验证 item1/item2 方向假设与 `MAPPED_ITEM`；有样本后再决定是否加自动方向判别。
+3. **B 样条曲面**：`sw_wobble.step` 仍有 13 个 `B_SPLINE_SURFACE_WITH_KNOTS` 面未导入，是当前唯一「缺块」来源；实现需要曲面求值 + 参数域反解。
+4. **外壳走向可制造**：螺丝柱贯穿到顶盖 + 顶盖沉头孔、壁厚抽壳、圆角/倒角、卡扣。当前是「示意壳」，不是「能锁的零件」。
+5. **真实格式夹具集**：把 `tools/fetch_real_samples.py` 扩到每个格式 3 个样本（混合单位、装配、多材质、凹轮廓），把「支持」从 dispatch 级提升到文件级。
+6. **切片器升级**：层间交替角度、轮廓/填充搭接、回抽与首层附加实心、3MF 导出、时间/耗材估算；offset 若要彻底正确再考虑 vendored Clipper2（会打破零几何依赖，需评估）。
+7. **「PCB 到手即壳」闭环**：导入 KiCad/Altium 板 STEP 或板轮廓 DXF + 元件高度表 → 自动生成开孔与柱位。这是相对 Blender/FreeCAD 的真正差异化。
+8. **UI/跨平台**：HUD 从 GDI 迁到 ImGui 文本、文件对话框抽抽象层，解除 Windows 锁定；ImGui 面板加「保存参数到新 ini」。
+9. **发布自动化**：把 Release 打包/上传脚本化，避免手工复制 DLL。
 
 **接手前必读**：`PROJECT_STATUS.md` 第 1 节（不要重启的方向）与第 5 节（踩过的坑）；几何改动后必须跑 `selftest` 的绕序与孔壁检查；改格式数量/界面文案后必须跑 `tools/check_docs.py`。
 
@@ -179,9 +184,11 @@ python full_check.py               # 全功能 + 资源占用检测，产出 tes
 | `connectors.h/cpp` | 8 种连接器面板开口库（尺寸 + 余量 + 校验） |
 | `hud.h/cpp` / `file_dialog.h/cpp` | GDI 文字 HUD / Windows 原生文件对话框 |
 | `slicer.h/cpp` | 切片引擎、轮廓缝合/孔环偏移/自交回退、G-code/SVG/DXF |
-| `selftest.cpp` / `gui_capture.py` / `full_check.py` | 230 项无头自检 / 18 场景 GUI 实拍 / 全功能与资源检测报告 |
+| `selftest.cpp` / `gui_capture.py` / `full_check.py` | 235 项无头自检 / 18 场景 GUI 实拍 / 全功能与资源检测报告 |
 | `tools/check_docs.py` | 文档与代码一致性校验（格式数、文案、项数、配置份数） |
-| `.github/workflows/ci.yml` | UCRT64 构建 + 自检 + no-ImGui 构建 + 文档校验（未在真机验证） |
+| `tools/fetch_real_samples.py` | 下载真实 CAD 样本到项目根（`sw_wobble.step` 等，已 `.gitignore`；含体积/结构校验与来源说明） |
+| `sw_wobble.step`（根目录，不入库） | 真实 SolidWorks 2019 装配体，自检的可选专项依赖它；`--info` 实测 19907 三角形 / 203.20×305.94×198.95mm |
+| `.github/workflows/ci.yml` | UCRT64 构建 + 自检 + no-ImGui 构建 + 文档校验（已在 GitHub Actions 跑通，`1ee0635` 双绿） |
 | `config*.ini` / `demo_connector.ini` / `demo_model.*` / `test_texture.*` | 默认与示例配置（共 11 份）、演示模型与贴图资源 |
 | `release/` / `test_reports/` | 本地发布包与检测报告目录，均已 `.gitignore`，不入库 |
 | `PROJECT_STATUS.md` / `HANDOVER.md` / `CHANGELOG.md` | 详细状态与踩坑、本文、变更说明 |

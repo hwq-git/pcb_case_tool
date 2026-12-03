@@ -26,42 +26,57 @@ static void appendStepWarning(const std::string& msg) {
 // 解析 STEP 的长度单位，返回换算到 mm 的系数。
 // 只认 LENGTH_UNIT 语义的 SI_UNIT(x,.METRE.) 与 CONVERSION_BASED_UNIT('INCH'...)。
 static double stepUnitToMM(const std::string& text) {
-    std::string up = text;
-    for (size_t i = 0; i < up.size(); ++i) up[i] = (char)std::toupper((unsigned char)up[i]);
+    // 先去掉所有空白再匹配：SolidWorks 写 "SI_UNIT ( $, .METRE. )"，
+    // EUCLID/OCCT 写 "SI_UNIT(.MILLI.,.METRE.)"，按原文匹配会直接漏掉。
+    std::string s;
+    s.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        char ch = text[i];
+        if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') continue;
+        s.push_back((char)std::toupper((unsigned char)ch));
+    }
 
-    // SI_UNIT 前缀 -> mm
+    // 1) 英制优先。CONVERSION_BASED_UNIT('INCH',#54) 是明确的长度单位，
+    //    且英制文件里往往同时存在 SI_UNIT($,.METRE.)（角度/其它量），不能被它抢走。
+    if (s.find("CONVERSION_BASED_UNIT('INCH'")  != std::string::npos ||
+        s.find("CONVERSION_BASED_UNIT(\"INCH\"") != std::string::npos) return 25.4;
+    if (s.find("CONVERSION_BASED_UNIT('FOOT'")  != std::string::npos ||
+        s.find("CONVERSION_BASED_UNIT(\"FOOT\"") != std::string::npos) return 304.8;
+    if (s.find("CONVERSION_BASED_UNIT('MIL'")   != std::string::npos) return 0.0254;
+
+    // 2) SI 前缀，且必须处在 LENGTH_UNIT 语义里（排除面积/体积/角度单位）
     size_t p = 0;
-    while ((p = up.find("SI_UNIT(", p)) != std::string::npos) {
-        size_t e = up.find(')', p);
+    double fallback = 0.0;
+    while ((p = s.find("SI_UNIT(", p)) != std::string::npos) {
+        size_t e = s.find(')', p);
         if (e == std::string::npos) break;
-        std::string body = up.substr(p + 8, e - p - 8);
+        std::string body = s.substr(p + 8, e - p - 8);
         if (body.find(".METRE.") != std::string::npos) {
-            std::string prefix = body.substr(0, body.find(','));
-            if (prefix.find("MILLI") != std::string::npos) return 1.0;
-            if (prefix.find("CENTI") != std::string::npos) return 10.0;
-            if (prefix.find("DECI")  != std::string::npos) return 100.0;
-            if (prefix.find("MICRO") != std::string::npos) return 0.001;
-            if (prefix.find("KILO")  != std::string::npos) return 1000000.0;
-            return 1000.0;          // 裸 metre
+            double scale = 1000.0;                     // 裸 metre
+            if (body.find("MILLI") != std::string::npos) scale = 1.0;
+            else if (body.find("CENTI") != std::string::npos) scale = 10.0;
+            else if (body.find("DECI")  != std::string::npos) scale = 100.0;
+            else if (body.find("MICRO") != std::string::npos) scale = 0.001;
+            else if (body.find("KILO")  != std::string::npos) scale = 1000000.0;
+            // 前后 160 字符内出现 LENGTH_UNIT 才算长度单位
+            size_t w0 = p > 160 ? p - 160 : 0;
+            std::string window = s.substr(w0, std::min(s.size() - w0, (e - w0) + 160));
+            if (window.find("LENGTH_UNIT") != std::string::npos) return scale;
+            if (fallback == 0.0) fallback = scale;
         }
         p = e;
     }
-
-    // 英制：CONVERSION_BASED_UNIT('INCH', #...) / 'FOOT' / 'MIL'
-    if (up.find("CONVERSION_BASED_UNIT('INCH'")  != std::string::npos ||
-        up.find("CONVERSION_BASED_UNIT(\"INCH\"") != std::string::npos) return 25.4;
-    if (up.find("CONVERSION_BASED_UNIT('FOOT'")  != std::string::npos ||
-        up.find("CONVERSION_BASED_UNIT(\"FOOT\"") != std::string::npos) return 304.8;
-    if (up.find("CONVERSION_BASED_UNIT('MIL'")   != std::string::npos) return 0.0254;
+    if (fallback != 0.0) return fallback;
     return 1.0;   // 无单位声明：沿用 mm（与旧夹具一致）
 }
 
 // ISO 10303-21 (STEP) 只读加载器。
 //
 // 支持 AP203/AP214 常见的 B-rep 子集：
-//   - 曲面：PLANE / CYLINDRICAL_SURFACE / CONICAL_SURFACE
-//   - 边曲线：PCURVE 里的 LINE / CIRCLE / B_SPLINE_CURVE_WITH_KNOTS
-//             （含 DEFINITIONAL_REPRESENTATION 里的复杂实体与有理权重）
+//   - 曲面：PLANE / CYLINDRICAL / CONICAL / SPHERICAL / TOROIDAL
+//   - 边曲线：优先 PCURVE（LINE / CIRCLE / B_SPLINE_CURVE_WITH_KNOTS）；
+//             没有 PCURVE 时（SolidWorks 全部如此）直接采样三维曲线再反投影
+//   - 装配：ITEM_DEFINED_TRANSFORMATION + NAUO，支持同一零件多实例
 //   - 面：外环 + 任意内环（孔），在参数域三角化后映射回三维
 //
 // 早期版本只取每条 EDGE_CURVE 的两个端点，圆弧、倒角样条全部退化成直线，
@@ -306,10 +321,11 @@ static std::vector<std::string> argsOf(const EntityMap& em, int id) {
 // ---------- 参数曲面 ----------
 
 struct ParamSurface {
-    int kind;                 // 0 plane, 1 cylinder, 2 cone
+    int kind;                 // 0 plane, 1 cylinder, 2 cone, 3 sphere, 4 torus
     Vec3 o, x, y, n;          // 放置：n 法线/轴向，x 参考方向，y = n × x
     double r, semiAngle;
-    ParamSurface() : kind(-1), r(0), semiAngle(0) {}
+    double majorR;            // torus 的主半径（r 为管半径）
+    ParamSurface() : kind(-1), r(0), semiAngle(0), majorR(0) {}
 };
 
 static bool direction3(const EntityMap& em, int id, Vec3& d) {
@@ -357,6 +373,17 @@ static bool buildSurface(const EntityMap& em, int id, ParamSurface& s) {
         s.r = parseDouble(a[2], ok1);
         s.semiAngle = parseDouble(a[3], ok2);
         if (!ok1 || !ok2 || s.r < 0 || std::fabs(s.semiAngle) > 1.55) return false;
+    } else if (e->name == "SPHERICAL_SURFACE") {
+        s.kind = 3;
+        bool ok = false;
+        s.r = parseDouble(a[2], ok);
+        if (!ok || s.r <= 0) return false;
+    } else if (e->name == "TOROIDAL_SURFACE") {
+        s.kind = 4;
+        bool ok1 = false, ok2 = false;
+        s.majorR = parseDouble(a[2], ok1);
+        s.r      = parseDouble(a[3], ok2);
+        if (!ok1 || !ok2 || s.r <= 0 || s.majorR < 0) return false;
     } else {
         return false;                    // B_SPLINE_SURFACE 等暂不支持
     }
@@ -368,6 +395,14 @@ static Vec3 surfacePoint(const ParamSurface& s, const DVec2& uv) {
     double ca = std::cos(uv.x), sa = std::sin(uv.x);
     Vec3 radial = s.x * (float)ca + s.y * (float)sa;
     if (s.kind == 0) return s.o + s.x * (float)uv.x + s.y * (float)uv.y;
+    if (s.kind == 3) {                     // 球面：u 经度、v 纬度
+        double cv = std::cos(uv.y), sv = std::sin(uv.y);
+        return s.o + (radial * (float)(s.r * cv) + s.n * (float)(s.r * sv));
+    }
+    if (s.kind == 4) {                     // 环面：u 绕主轴、v 绕管心
+        double cv = std::cos(uv.y), sv = std::sin(uv.y);
+        return s.o + radial * (float)(s.majorR + s.r * cv) + s.n * (float)(s.r * sv);
+    }
     double rho = s.r;
     if (s.kind == 2) rho += uv.y * std::tan(s.semiAngle);
     return s.o + radial * (float)rho + s.n * (float)uv.y;
@@ -383,6 +418,17 @@ static DVec2 surfaceInverse(const ParamSurface& s, const Vec3& p, double hintU) 
     if (hintU != 0.0) {
         double k = std::floor((hintU - u) / TWO_PI + 0.5);
         u += k * TWO_PI;
+    }
+    if (s.kind == 3) {                        // 球面：v 为纬度
+        double sv = dot(d, s.n) / (float)s.r;
+        if (sv > 1.0) sv = 1.0;
+        if (sv < -1.0) sv = -1.0;
+        return DVec2(u, std::asin(sv));
+    }
+    if (s.kind == 4) {                        // 环面：v 为绕管心角度
+        double radial = std::sqrt((double)dot(d, s.x) * dot(d, s.x) +
+                                  (double)dot(d, s.y) * dot(d, s.y));
+        return DVec2(u, std::atan2((double)dot(d, s.n), radial - s.majorR));
     }
     return DVec2(u, dot(d, s.n));
 }
@@ -457,15 +503,24 @@ static bool parseKnotData(const std::vector<std::string>& a, int multPos, int kn
     return (int)knots.size() >= degree * 2 + 2;
 }
 
-// 在复杂实体内部找 "NAME(" 后跟的配对括号内容
+// 在复杂实体内部找 "NAME(" 后跟的配对括号内容。
+// 注意：SolidWorks 写成 "REPRESENTATION_RELATIONSHIP ('NONE', ...)"，括号前有空格，
+// 且 "REPRESENTATION_RELATIONSHIP" 是 "…_WITH_TRANSFORMATION" 的前缀，必须按完整标识符匹配。
 static bool subEntityArgs(const std::string& inner, const std::string& name, std::string& out) {
-    size_t pos = inner.find(name + "(");
-    if (pos == std::string::npos) return false;
-    size_t open = pos + name.size();
-    size_t end = 0;
-    if (!scanParen(inner, open, end)) return false;
-    out = inner.substr(open + 1, end - open - 2);
-    return true;
+    size_t pos = 0;
+    while ((pos = inner.find(name, pos)) != std::string::npos) {
+        size_t after = pos + name.size();
+        if (after < inner.size() && isNameChar(inner[after])) { pos = after; continue; }
+        size_t open = after;
+        while (open < inner.size() && (inner[open]==' '||inner[open]=='\t'||
+                                      inner[open]=='\n'||inner[open]=='\r')) ++open;
+        if (open >= inner.size() || inner[open] != '(') { pos = after; continue; }
+        size_t end = 0;
+        if (!scanParen(inner, open, end)) { pos = after; continue; }
+        out = inner.substr(open + 1, end - open - 2);
+        return true;
+    }
+    return false;
 }
 
 static bool parseCurveGeom(const EntityMap& em, int id, CurveGeom& g) {
@@ -583,6 +638,151 @@ static DVec2 evalBSpline(const CurveGeom& g, double t) {
     }
     if (std::fabs(sw) < 1e-15) return g.ctrl[0];
     return DVec2(sx / sw, sy / sw);
+}
+
+// ---------- 无 PCURVE 的边：直接采样三维曲线 ----------
+// SolidWorks 等导出器只写三维 EDGE_CURVE，完全不写 PCURVE。若只认 PCURVE，
+// 这类文件里每个面都会「无可用环」，整份 STEP 一个三角形都出不来。
+// 这里按三维曲线采样，再逐点反投影到曲面 (u,v)，与 PCURVE 路径等价。
+
+struct CurveGeom3 {
+    int kind;                       // 0 line, 1 circle, 2 bspline
+    Vec3 c, xr, yr, n;              // circle 的放置
+    double radius;
+    int degree;
+    std::vector<Vec3> ctrl;
+    std::vector<double> weights, knots;
+    CurveGeom3() : kind(-1), radius(0), degree(0) {}
+};
+
+static bool parseCurveGeom3(const EntityMap& em, int id, CurveGeom3& g) {
+    const StepEntity* e = getEntity(em, id);
+    if (!e) return false;
+    if (e->name == "LINE") { g.kind = 0; return true; }
+    if (e->name == "CIRCLE") {
+        std::vector<std::string> a = splitArgs(e->args);
+        if (a.size() < 3) return false;
+        bool ok = false;
+        g.radius = parseDouble(a[2], ok);
+        if (!ok || g.radius <= 0) return false;
+        if (!axis3(em, parseRef(a[1]), g.c, g.xr, g.yr, g.n)) return false;
+        g.kind = 1;
+        return true;
+    }
+    std::vector<std::string> a;
+    bool complex = (e->name == "__COMPLEX__");
+    if (complex) {
+        std::string sub, base, rat;
+        if (!subEntityArgs(e->args, "B_SPLINE_CURVE_WITH_KNOTS", sub)) return false;
+        a = splitArgs(sub);
+        if (!subEntityArgs(e->args, "B_SPLINE_CURVE", base)) return false;
+        std::vector<std::string> ba = splitArgs(base);
+        if (ba.empty()) return false;
+        g.degree = (int)std::strtol(ba[0].c_str(), 0, 10);
+        if (ba.size() >= 2) {
+            std::vector<int> cps;
+            parseRefList("(" + ba[1] + ")", cps);
+            for (size_t i = 0; i < cps.size(); ++i) {
+                Vec3 p;
+                if (!point3(em, cps[i], p)) return false;
+                g.ctrl.push_back(p);
+            }
+        }
+        if (subEntityArgs(e->args, "RATIONAL_B_SPLINE_CURVE", rat)) {
+            std::vector<std::string> ws = splitArgs(rat.substr(1, rat.size()-2));
+            for (size_t i = 0; i < ws.size(); ++i) {
+                bool ok = false;
+                double w = parseDouble(ws[i], ok);
+                if (ok) g.weights.push_back(w);
+            }
+        }
+        if (g.ctrl.empty() || !parseKnotData(a, 0, 1, g.degree, g.knots)) return false;
+    } else if (e->name == "B_SPLINE_CURVE_WITH_KNOTS") {
+        a = splitArgs(e->args);
+        if (a.size() < 8) return false;
+        g.degree = (int)std::strtol(a[1].c_str(), 0, 10);
+        std::vector<int> cps;
+        if (!parseRefList(a[2], cps)) return false;
+        for (size_t i = 0; i < cps.size(); ++i) {
+            Vec3 p;
+            if (!point3(em, cps[i], p)) return false;
+            g.ctrl.push_back(p);
+        }
+        if (!parseKnotData(a, 6, 7, g.degree, g.knots)) return false;
+    } else return false;
+    if (g.degree <= 0 || g.ctrl.empty() || (int)g.ctrl.size() != (int)g.knots.size() - g.degree - 1)
+        return false;
+    if (g.weights.empty()) g.weights.assign(g.ctrl.size(), 1.0);
+    if (g.weights.size() != g.ctrl.size()) return false;
+    g.kind = 2;
+    return true;
+}
+
+static Vec3 evalBSpline3D(const CurveGeom3& g, double t) {
+    const int n = (int)g.ctrl.size() - 1;
+    const int p = g.degree;
+    const double lo = g.knots[p], hi = g.knots[n + 1];
+    if (hi <= lo) return g.ctrl[0];
+    if (t < lo) t = lo;
+    if (t > hi) t = hi;
+    std::vector<double> b(n + 2, 0.0);
+    for (int i = 0; i <= n; ++i)
+        b[i] = (t >= g.knots[i] && (t < g.knots[i+1] || (i == n && t <= g.knots[i+1]))) ? 1.0 : 0.0;
+    for (int k = 1; k <= p; ++k) {
+        for (int i = n; i >= k; --i) {
+            double d1 = g.knots[i+k] - g.knots[i];
+            double d2 = g.knots[i+k+1] - g.knots[i+1];
+            double c1 = d1 > 1e-15 ? (t - g.knots[i]) / d1 : 0.0;
+            double c2 = d2 > 1e-15 ? (g.knots[i+k+1] - t) / d2 : 0.0;
+            double right = (i + 1 <= n) ? b[i+1] : 0.0;
+            b[i] = c1 * b[i] + c2 * right;
+        }
+    }
+    double sw = 0;
+    Vec3 acc(0,0,0);
+    for (int i = 0; i <= n; ++i) {
+        double w = b[i] * g.weights[i];
+        sw += w; acc = acc + g.ctrl[i] * (float)w;
+    }
+    if (std::fabs(sw) < 1e-15) return g.ctrl[0];
+    return acc * (float)(1.0 / sw);
+}
+
+// 沿曲线自身方向从 p1 采到 p2；不支持的类型退化成直线段。
+static void sampleCurve3D(const EntityMap& em, int curveId, const Vec3& p1, const Vec3& p2,
+                          std::vector<Vec3>& out) {
+    out.clear();
+    CurveGeom3 g;
+    if (!parseCurveGeom3(em, curveId, g)) { out.push_back(p1); out.push_back(p2); return; }
+    if (g.kind == 1) {
+        Vec3 d1 = p1 - g.c, d2 = p2 - g.c;
+        double a1 = std::atan2(dot(d1, g.yr), dot(d1, g.xr));
+        double a2 = std::atan2(dot(d2, g.yr), dot(d2, g.xr));
+        double delta = a2 - a1;
+        while (delta > M_PI) delta -= TWO_PI;
+        while (delta <= -M_PI) delta += TWO_PI;
+        // 端点重合 = 整圆（圆柱端面/孔口最常见）
+        const bool full = length(p2 - p1) < 1e-4f * std::max(1.0f, (float)g.radius);
+        if (full) delta = TWO_PI;
+        int n = (int)std::ceil(std::fabs(delta) / TWO_PI * 64.0);
+        n = std::max(6, std::min(128, n));
+        for (int i = 0; i <= n; ++i) {
+            double a = a1 + delta * (double)i / (double)n;
+            out.push_back(g.c + (g.xr * (float)std::cos(a) + g.yr * (float)std::sin(a)) * (float)g.radius);
+        }
+        return;
+    }
+    if (g.kind == 2) {
+        double lo = g.knots[g.degree], hi = g.knots[(int)g.knots.size()-1-g.degree];
+        if (!(hi > lo)) { out.push_back(p1); out.push_back(p2); return; }
+        for (int i = 0; i <= 24; ++i)
+            out.push_back(evalBSpline3D(g, lo + (hi - lo) * (double)i / 24.0));
+        // 保证边两端与顶点严格一致（导出器可能带微小端点偏差）
+        if (length(out.front() - p2) < length(out.front() - p1)) std::reverse(out.begin(), out.end());
+        out.front() = p1; out.back() = p2;
+        return;
+    }
+    out.push_back(p1); out.push_back(p2);
 }
 
 // 相邻面各自沿自己的 PCURVE 采样同一条三维边时，点数/位置不同会在渲染时形成细缝。
@@ -758,14 +958,19 @@ static CurveCache buildCurveCache(const EntityMap& em) {
         if (!resolvePoint(em, parseRef(ea[1]), p1) || !resolvePoint(em, parseRef(ea[2]), p2)) continue;
         int curveId = parseRef(ea[3]);
         const StepEntity* sc = getEntity(em, curveId);
-        if (!sc || (sc->name != "SURFACE_CURVE" && sc->name != "SEAM_CURVE")) continue;
+        int curve3d = curveId;
         std::vector<int> refs;
-        collectRefs(sc->args, refs);
-        if (refs.empty()) continue;
-        int curve3d = refs[0];
+        bool wrapped = false;
+        if (sc && (sc->name == "SURFACE_CURVE" || sc->name == "SEAM_CURVE")) {
+            collectRefs(sc->args, refs);
+            if (refs.empty()) continue;
+            curve3d = refs[0];
+            wrapped = true;
+        } else if (!sc) continue;
         if (cache.count(curve3d)) continue;
 
-        for (size_t i = 1; i < refs.size(); ++i) {
+        bool got = false;
+        for (size_t i = 1; wrapped && i < refs.size() && !got; ++i) {
             const StepEntity* pe = getEntity(em, refs[i]);
             if (!pe || pe->name != "PCURVE") continue;
             std::vector<std::string> pa = splitArgs(pe->args);
@@ -777,7 +982,14 @@ static CurveCache buildCurveCache(const EntityMap& em) {
             if (uv.size() < 2) continue;
             std::vector<Vec3> pts;
             for (size_t k = 0; k < uv.size(); ++k) pts.push_back(surfacePoint(surf, uv[k]));
-            if (pts.size() >= 2) { cache[curve3d] = pts; break; }
+            if (pts.size() >= 2) { cache[curve3d] = pts; got = true; }
+        }
+        // 没有 PCURVE（SolidWorks 等）：直接采样三维曲线，
+        // 由各面各自反投影，边界仍然由同一份三维点列决定，不会出缝。
+        if (!got) {
+            std::vector<Vec3> pts;
+            sampleCurve3D(em, curve3d, p1, p2, pts);
+            if (pts.size() >= 2) cache[curve3d] = pts;
         }
     }
     return cache;
@@ -798,7 +1010,11 @@ static int pcurveForSurface(const EntityMap& em, int curveId, int surfaceId,
                             bool reverse, int* out3d) {
     if (out3d) *out3d = -1;
     const StepEntity* sc = getEntity(em, curveId);
-    if (!sc || (sc->name != "SURFACE_CURVE" && sc->name != "SEAM_CURVE")) return -1;
+    if (!sc || (sc->name != "SURFACE_CURVE" && sc->name != "SEAM_CURVE")) {
+        // 直接挂在 EDGE_CURVE 上的三维曲线（SolidWorks 等不写 PCURVE）
+        if (out3d && curveId > 0) *out3d = curveId;
+        return -1;
+    }
     std::vector<int> refs;
     collectRefs(sc->args, refs);
     if (out3d && !refs.empty()) *out3d = refs[0];
@@ -1236,6 +1452,15 @@ static bool repRelationship(const StepEntity& e, int& rep1, int& rep2, int& xfId
         rep1 = parseRef(a[2]); rep2 = parseRef(a[3]); xfId = parseRef(a[4]); hasXf = true;
         return true;
     }
+    // 简单实体形式（SolidWorks 用它把 SHAPE_REPRESENTATION 与
+    // ADVANCED_BREP_SHAPE_REPRESENTATION 关联起来，没有变换）
+    if (e.name == "REPRESENTATION_RELATIONSHIP" || e.name == "SHAPE_REPRESENTATION_RELATIONSHIP") {
+        std::vector<std::string> a = splitArgs(e.args);
+        if (a.size() < 4) return false;
+        rep1 = parseRef(a[2]); rep2 = parseRef(a[3]);
+        hasXf = false; xfId = 0;
+        return rep1 > 0 && rep2 > 0;
+    }
     if (e.name != "__COMPLEX__") return false;
     if (!subEntityArgs(e.args, "REPRESENTATION_RELATIONSHIP", rr)) return false;
     std::vector<std::string> a = splitArgs(rr);
@@ -1287,13 +1512,15 @@ static void collectRepFaces(const EntityMap& em, int repId, std::vector<int>& fa
 struct StepRepEdge { int parent; int child; Mat4 m; };
 
 struct StepAssemblyInfo {
-    std::map<int, Mat4> faceXform;   // faceId -> 子→根 的累计变换
-    int applied;                     // 成功应用的装配关系数
+    std::map<int, std::vector<Mat4> > faceXform;  // faceId -> 各实例的 子→根 累计变换
+    int applied;                     // 成功应用的装配关系数（含实例）
     int inferred;                    // 缺少 NAUO、按默认 rep 顺序推断的关系数
     int unresolved;                  // 关系存在但算子/placement 无法解析
     int sharedFaces;                 // 同一面被多个 rep 引用（实例化未展开）
     int mappedItems;                 // MAPPED_ITEM 数量
-    StepAssemblyInfo() : applied(0), inferred(0), unresolved(0), sharedFaces(0), mappedItems(0) {}
+    int instances;                   // 展开出的实例总数
+    StepAssemblyInfo() : applied(0), inferred(0), unresolved(0), sharedFaces(0),
+                         mappedItems(0), instances(0) {}
 };
 
 static StepAssemblyInfo resolveAssembly(const EntityMap& em) {
@@ -1320,6 +1547,9 @@ static StepAssemblyInfo resolveAssembly(const EntityMap& em) {
             else if (p->second != rf->first) ++as.sharedFaces;
         }
     }
+    if (std::getenv("STEP_DEBUG"))
+        std::fprintf(stderr, "STEP_DEBUG repFaces: %d 个 rep 带面，共 %d 个面引用，faceRep=%d\n",
+                     (int)repFaces.size(), (int)faceRep.size(), (int)faceRep.size());
 
     // 2) rep -> product_definition：SHAPE_DEFINITION_REPRESENTATION(pds, rep)
     std::map<int, int> pdsToDef, repToDef;
@@ -1375,9 +1605,13 @@ static StepAssemblyInfo resolveAssembly(const EntityMap& em) {
             const bool r2Parent = d2 != repToDef.end() && d2->second == parentPd;
             const bool r1Parent = d1 != repToDef.end() && d1->second == parentPd;
             const bool r2Child  = d2 != repToDef.end() && d2->second == childPd;
-            if (r1Parent && r2Child) {            // 与默认相反，取逆（OCCT 的 SRRReversed）
+            if (r1Parent && r2Child) {            // rep_1 是装配体、rep_2 是零件（SolidWorks 常见）
                 parentRep = r1; childRep = r2;
-                m = rigidInverse(m);
+                // 不要在这里取逆：ITEM_DEFINED_TRANSFORMATION 的 item1 就是父坐标系里的
+                // 放置，item2 是零件自身的基准，P1·P2⁻¹ 已经是「子→父」。
+                // 用真实 SolidWorks 2019 装配体核对过：10 个实例的平移与文件里
+                // 装配 rep 的 11 个 AXIS2_PLACEMENT_3D 原点逐个相等（10/10），
+                // 取逆后全部落在镜像位置。
             } else if (!(r1Child && r2Parent)) {
                 ++as.inferred;                    // NAUO 在，但对不上 rep 归属：退回默认
             }
@@ -1388,7 +1622,9 @@ static StepAssemblyInfo resolveAssembly(const EntityMap& em) {
         edges.push_back(e);
     }
 
-    // 5) 从根（只做父、不做子）向下累乘；根自身为单位阵
+    // 5) 从根（只做父、不做子）向下累乘；根自身为单位阵。
+    //    同一个零件 rep 可以被多个 NAUO 引用（SolidWorks 的铆钉就是 6 个实例），
+    //    所以这里累积成"每个 rep 一组变换"，而不是每个 rep 只留一个。
     std::map<int, std::vector<const StepRepEdge*> > children;
     std::set<int> isChild, allReps;
     for (size_t i = 0; i < edges.size(); ++i) {
@@ -1397,35 +1633,101 @@ static StepAssemblyInfo resolveAssembly(const EntityMap& em) {
         allReps.insert(edges[i].parent);
         allReps.insert(edges[i].child);
     }
-    std::map<int, Mat4> accum;
+    std::vector<int> roots;
     for (std::set<int>::const_iterator it = allReps.begin(); it != allReps.end(); ++it)
-        if (!isChild.count(*it)) accum[*it] = Mat4();
-    if (accum.empty() && !allReps.empty()) accum[*allReps.begin()] = Mat4();   // 全是子：图有环，取一个当根
+        if (!isChild.count(*it)) roots.push_back(*it);
+    if (roots.empty() && !allReps.empty()) roots.push_back(*allReps.begin());   // 图有环：取一个当根
 
-    std::vector<int> stack;
-    for (std::map<int, Mat4>::const_iterator it = accum.begin(); it != accum.end(); ++it)
-        stack.push_back(it->first);
-    std::set<int> visited;
-    for (std::map<int, Mat4>::const_iterator it = accum.begin(); it != accum.end(); ++it)
-        visited.insert(it->first);
-    while (!stack.empty()) {
-        const int rep = stack.back(); stack.pop_back();
-        std::map<int, std::vector<const StepRepEdge*> >::const_iterator ch = children.find(rep);
+    struct AsmNode { int rep; Mat4 m; int depth; };
+    std::map<int, std::vector<Mat4> > repXform;
+    std::vector<AsmNode> stack;
+    for (size_t i = 0; i < roots.size(); ++i) {
+        repXform[roots[i]].push_back(Mat4());
+        AsmNode n; n.rep = roots[i]; n.m = Mat4(); n.depth = 0;
+        stack.push_back(n);
+    }
+    const int MAX_DEPTH = 16;          // 环保护：自引用 NAUO 无限展开的常见坑
+    const size_t MAX_INST = 4096;      // 实例上限，防御病态文件
+    size_t instCount = 0;
+    while (!stack.empty() && instCount < MAX_INST) {
+        const AsmNode cur = stack.back(); stack.pop_back();
+        std::map<int, std::vector<const StepRepEdge*> >::const_iterator ch = children.find(cur.rep);
         if (ch == children.end()) continue;
         for (size_t i = 0; i < ch->second.size(); ++i) {
             const StepRepEdge& e = *ch->second[i];
-            if (visited.count(e.child)) continue;                 // 环保护
-            accum[e.child] = accum[rep] * e.m;                    // 父累计 * 子→父
-            visited.insert(e.child);
-            stack.push_back(e.child);
+            Mat4 childM = cur.m * e.m;                    // 父累计 * 子→父
+            if (repXform[e.child].size() >= 64) continue; // 同一 rep 实例数上限
+            repXform[e.child].push_back(childM);
             ++as.applied;
+            ++instCount;
+            if (cur.depth + 1 < MAX_DEPTH) {
+                AsmNode n; n.rep = e.child; n.m = childM; n.depth = cur.depth + 1;
+                stack.push_back(n);
+            }
+        }
+    }
+    as.instances = instCount;
+
+    // 5b) SolidWorks 把几何放在独立的 ADVANCED_BREP_SHAPE_REPRESENTATION 里，
+    //     装配图连的却是同一零件的 SHAPE_REPRESENTATION（只有 placement、没有面），
+    //     两者由「无变换」的 SHAPE_REPRESENTATION_RELATIONSHIP 关联。沿着这批
+    //     关系把变换传播到真正带面的 rep 上，否则装配变换永远作用不到几何。
+    std::map<int, std::vector<int> > alias;
+    for (EntityMap::const_iterator it = em.begin(); it != em.end(); ++it) {
+        int r1 = 0, r2 = 0, xf = 0;
+        bool hasXf = false;
+        if (!repRelationship(it->second, r1, r2, xf, hasXf)) continue;
+        if (hasXf || r1 <= 0 || r2 <= 0) continue;
+        alias[r1].push_back(r2);
+        alias[r2].push_back(r1);
+    }
+    {
+        std::vector<std::pair<int, Mat4> > seeds;
+        for (std::map<int, std::vector<Mat4> >::const_iterator it = repXform.begin();
+             it != repXform.end(); ++it)
+            for (size_t k = 0; k < it->second.size(); ++k) seeds.push_back(std::make_pair(it->first, it->second[k]));
+        for (size_t s = 0; s < seeds.size(); ++s) {
+            std::vector<int> frontier(1, seeds[s].first);
+            std::set<int> seen;
+            seen.insert(seeds[s].first);
+            for (int depth = 0; depth < 3 && !frontier.empty(); ++depth) {
+                std::vector<int> next;
+                for (size_t i = 0; i < frontier.size(); ++i) {
+                    std::map<int, std::vector<int> >::const_iterator al = alias.find(frontier[i]);
+                    if (al == alias.end()) continue;
+                    for (size_t k = 0; k < al->second.size(); ++k) {
+                        const int g = al->second[k];
+                        if (!seen.insert(g).second) continue;
+                        next.push_back(g);
+                        if (repFaces.count(g) && repXform[g].size() < 64)
+                            repXform[g].push_back(seeds[s].second);
+                    }
+                }
+                frontier = next;
+            }
         }
     }
 
-    // 6) face -> 累计变换
+    // 6) face -> 各实例的累计变换
     for (std::map<int, int>::const_iterator fr = faceRep.begin(); fr != faceRep.end(); ++fr) {
-        std::map<int, Mat4>::const_iterator x = accum.find(fr->second);
-        as.faceXform[fr->first] = (x == accum.end()) ? Mat4() : x->second;
+        std::map<int, std::vector<Mat4> >::const_iterator x = repXform.find(fr->second);
+        if (x == repXform.end() || x->second.empty()) as.faceXform[fr->first].push_back(Mat4());
+        else as.faceXform[fr->first] = x->second;
+    }
+    if (std::getenv("STEP_DEBUG")) {
+        for (size_t i = 0; i < edges.size(); ++i)
+            std::fprintf(stderr, "STEP_DEBUG edge parent=%d child=%d T=(%.3f,%.3f,%.3f)\n",
+                         edges[i].parent, edges[i].child,
+                         edges[i].m.m[12], edges[i].m.m[13], edges[i].m.m[14]);
+        for (std::map<int, std::vector<Mat4> >::const_iterator it = repXform.begin(); it != repXform.end(); ++it) {
+            std::map<int, std::vector<int> >::const_iterator rf = repFaces.find(it->first);
+            std::fprintf(stderr, "STEP_DEBUG rep %d faces=%d inst=%d T0=(%.3f,%.3f,%.3f)\n",
+                         it->first, rf == repFaces.end() ? 0 : (int)rf->second.size(),
+                         (int)it->second.size(),
+                         it->second.empty() ? 0.0f : it->second[0].m[12],
+                         it->second.empty() ? 0.0f : it->second[0].m[13],
+                         it->second.empty() ? 0.0f : it->second[0].m[14]);
+        }
     }
     return as;
 }
@@ -1482,13 +1784,27 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
     size_t faceCount = 0, triCount = 0;
     bool usedColor = false;
 
+    // 面 × 实例：同一零件被装配图引用多次时，每个实例各出一份几何。
+    struct FaceJob { int id; Mat4 xf; };
+    std::vector<FaceJob> jobs;
     for (EntityMap::const_iterator it = em.begin(); it != em.end(); ++it) {
         if (it->second.name != "ADVANCED_FACE") continue;
+        std::map<int, std::vector<Mat4> >::const_iterator fxIt = asmInfo.faceXform.find(it->first);
+        if (fxIt == asmInfo.faceXform.end() || fxIt->second.empty()) {
+            FaceJob j; j.id = it->first; j.xf = Mat4(); jobs.push_back(j);
+        } else {
+            for (size_t k = 0; k < fxIt->second.size(); ++k) {
+                FaceJob j; j.id = it->first; j.xf = fxIt->second[k]; jobs.push_back(j);
+            }
+        }
+    }
+
+    for (size_t ji = 0; ji < jobs.size(); ++ji) {
+        const int faceId = jobs[ji].id;
+        const Mat4 faceXf = jobs[ji].xf;
         if (faceCount >= MAX_FACES || triCount >= MAX_TRIANGLES) break;
-        const int faceId = it->first;
-        Mat4 faceXf;                       // 默认单位阵（非装配或未归属任何 rep）
-        std::map<int, Mat4>::const_iterator fxIt = asmInfo.faceXform.find(faceId);
-        if (fxIt != asmInfo.faceXform.end()) faceXf = fxIt->second;
+        EntityMap::const_iterator it = em.find(faceId);
+        if (it == em.end()) continue;
         std::vector<std::string> fa = splitArgs(it->second.args);
         if (fa.size() < 3) continue;
         int surfaceId = parseRef(fa[2]);
@@ -1575,7 +1891,7 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
 
         // 圆柱侧面在参数域是矩形（整圆边 + 缝边），UV 耳切容易退化成 0/3 面。
         // 参考 OCCT BRepMesh：直接按参数域网格生成三角形，绕序由面朝向决定。
-        if (surf.kind == 1 && loops.size() == 1) {
+        if ((surf.kind == 1 || surf.kind == 3 || surf.kind == 4) && loops.size() == 1) {
             double uMin=1e30,uMax=-1e30,vMin=1e30,vMax=-1e30;
             for (size_t i=0;i<loops[0].size();++i) {
                 uMin=std::min(uMin,loops[0][i].x); uMax=std::max(uMax,loops[0][i].x);
@@ -1754,7 +2070,20 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
     }
 
     if (mesh.pos.empty()) {
-        if (err) *err = "STEP 导入失败：未找到可三角化的曲面（支持 PLANE/CYLINDRICAL_SURFACE/CONICAL_SURFACE）";
+        // 区分两种「没有面」：文件本身只有装配结构（几何在外部引用零件里），
+        // 还是一样的有面但都解析失败。前者在 SolidWorks「仅导出装配结构」时很常见。
+        int nFaceEntity = 0;
+        for (EntityMap::const_iterator it = em.begin(); it != em.end(); ++it)
+            if (it->second.name == "ADVANCED_FACE" || it->second.name == "FACE_SURFACE") ++nFaceEntity;
+        if (err) {
+            if (nFaceEntity == 0)
+                *err = "STEP 里没有几何面：只有装配结构，零件几何在外部引用文件中"
+                       "（SolidWorks 导出时请选择包含零件几何，或改用「保存为零件」）";
+            else
+                *err = "STEP 导入失败：找到 " + std::to_string(nFaceEntity) +
+                       " 个面但都无法三角化（当前支持 PLANE / CYLINDRICAL / CONICAL / " +
+                       "SPHERICAL / TOROIDAL，B 样条曲面暂不支持）";
+        }
         return false;
     }
     if (usedColor) mesh.col = colors;

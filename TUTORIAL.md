@@ -346,7 +346,7 @@ slice_center_xy    = 1       # G-code 中把模型 XY 中心移到 (0,0)
 **Q：PLY / OFF / glTF / GLB 都能读些什么？**
 PLY 支持 ASCII 与 binary_little_endian；OFF 支持 OFF/COFF/NOFF；glTF 2.0 支持 `.gltf`（内嵌 base64 或同目录 `.bin`）与 `.glb`，读取 POSITION/NORMAL/COLOR_0、TEXCOORD_0、索引、节点变换与 CPU 蒙皮静止姿态；导出侧六种格式全支持。查看时显示 glTF 基础色贴图（外部图片 / data URI / GLB 内嵌）、OBJ+MTL `map_Kd`；也可把图片和模型一起选中/拖入，图片作为显式贴图。法线贴图、骨骼动画、多场景与 PLY 贴图导出不支持。PLY 导出为 ASCII。`demo_model.*` 是同一模型的四份演示文件，`test_texture.obj/.mtl/.png` 是贴图演示。
 
-扩展格式直接用 **O** 或拖放打开即可，和旧格式一样参与并排、切换、简化显示与切片；其中 FBX / DAE / STEP / VDB **只读**，USD（.usda / 文本 .usd / .usdz）可另存为。能力边界：FBX 仅 7.x 静态网格（无动画）；DAE 读几何、节点变换与 `<unit>/<up_axis>`；STEP 支持平面 / 圆柱 / 圆锥 B-rep 面与内孔（B 样条曲面仍不支持）；USDZ 需含 USDA 文本层；VDB 输出体素立方体表面。项目根目录的 `ext_demo.*` 是这五种格式的现成测试文件。
+扩展格式直接用 **O** 或拖放打开即可，和旧格式一样参与并排、切换、简化显示与切片；其中 FBX / DAE / STEP / VDB **只读**，USD（.usda / 文本 .usd / .usdz）可另存为。能力边界：FBX 仅 7.x 静态网格（无动画）；DAE 读几何、节点变换与 `<unit>/<up_axis>`；STEP 支持平面 / 圆柱 / 圆锥 / 球面 / 环面 B-rep 面与内孔，装配体的零件位姿按 `ITEM_DEFINED_TRANSFORMATION` 应用并逐实例展开（已在真实 SolidWorks 2019 英寸装配体上核对），B 样条曲面仍不支持、但会明确报出缺面数；USDZ 需含 USDA 文本层；VDB 输出体素立方体表面。项目根目录的 `ext_demo.*` 是这五种格式的现成测试文件。
 
 **Q：按 L 后状态栏显示「切片 n/N 层」，但看不到轮廓线？**
 首次切片默认落在中间层，轮廓是贴着模型表面的细线（当前层橙色 / 相邻层蓝色），转个视角看模型侧面腰部更容易发现。按 `,` / `.` 翻层能看到轮廓上下移动。若确实没有，检查底部消息栏有没有「切片层轮廓预览: 开」——没有的话再按一次 L。

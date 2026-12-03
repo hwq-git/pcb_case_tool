@@ -666,6 +666,25 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // 无头检查：pcb_case --info <文件> 只加载并打印面数/包围盒/加载警告，不建窗口。
+    // 方便在真实 DCC/CAD 文件上核对「装配变换是否生效」「单位是否换算」。
+    if (argc>2 && std::string(argv[1])=="--info") {
+        Mesh m; std::string err;
+        if (!loadMeshAuto(argv[2], m, &err)) {
+            std::printf("INFO_OK=0\nINFO_ERR=%s\n", err.c_str());
+            return 2;
+        }
+        Vec3 lo,hi; meshBounds(m,lo,hi);
+        std::printf("INFO_OK=1\n");
+        std::printf("INFO_TRIS=%d\n", (int)m.triCount());
+        std::printf("INFO_BBOX=%.4f,%.4f,%.4f,%.4f,%.4f,%.4f\n",
+                    lo.x,lo.y,lo.z,hi.x,hi.y,hi.z);
+        std::printf("INFO_SIZE=%.4f,%.4f,%.4f\n", hi.x-lo.x,hi.y-lo.y,hi.z-lo.z);
+        std::printf("INFO_WARN=%s\n", lastLoadWarning().empty()?"(none)":lastLoadWarning().c_str());
+        if (m.hasColors()) std::printf("INFO_COLORS=1\n");
+        return 0;
+    }
+
     if (!glfwInit()) { std::fprintf(stderr,"GLFW 初始化失败\n"); return 1; }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,3);

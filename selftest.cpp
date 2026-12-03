@@ -1119,16 +1119,46 @@ int main() {
                    "缺少 NAUO 产品结构时明确提示装配方向是推断的");
             } else ok(false, "无 NAUO 装配加载失败: "+pe);
 
-            // rep 顺序反转（rep_1=装配体、rep_2=零件）：靠 NAUO 判向后取逆，
-            // 结果应与正常顺序一致（子件仍在 +10），而不是把装配体当成零件。
+            // rep 顺序反转（rep_1=装配体、rep_2=零件）：父子关系靠 NAUO 判定，
+            // 变换方向只由 ITEM_DEFINED_TRANSFORMATION 的 item1/item2 决定，
+            // 不能再整体取逆（取逆会把零件放到 -10）。
             Mesh rev; std::string re2;
             bool okRev=loadMeshAuto("ext_assembly_rev.step",rev,&re2);
             if (okRev) {
                 Vec3 rlo,rhi; meshBounds(rev,rlo,rhi);
                 std::printf("    反转 SRR 包围盒 x %.3f..%.3f（期望 10..11）\n", rlo.x, rhi.x);
                 ok(std::fabs(rlo.x-10.0f)<0.05f && std::fabs(rhi.x-11.0f)<0.05f,
-                   "SRR 父子顺序反转时按 NAUO 取逆，子件位置仍正确");
+                   "SRR 父子顺序反转时不取逆，子件仍在 +10");
             } else ok(false, "反转 SRR 装配加载失败: "+re2);
+        }
+
+        // 真实文件回归：SolidWorks 2019 导出的装配体（英寸单位 + 完全没有 PCURVE +
+        // 6 个铆钉实例）。手写夹具证不了这些，只有真文件能。
+        // 夹具约 1.2MB 且属第三方设计，不随仓库提交；用 tools/fetch_real_samples.py 下载。
+        {
+            std::ifstream probe("sw_wobble.step");
+            if (probe.good()) {
+                probe.close();
+                Mesh swm; std::string swe;
+                bool okSw = loadMeshAuto("sw_wobble.step", swm, &swe);
+                ok(okSw, "真实 SolidWorks 装配体能打开（英寸 + 无 PCURVE）");
+                if (okSw) {
+                    Vec3 lo,hi; meshBounds(swm,lo,hi);
+                    std::printf("    真实装配体 面数=%zu 尺寸 %.2f x %.2f x %.2f mm\n",
+                                swm.triCount(), hi.x-lo.x, hi.y-lo.y, hi.z-lo.z);
+                    // 8 英寸宽：单位没换算会得到 8.0 而不是 203.2
+                    ok(std::fabs((hi.x-lo.x)-203.2f)<1.0f, "英制装配体按 25.4 换算（X 跨度 203.2mm）");
+                    // 装配变换生效时总高约 306mm；不应用变换会得到 362mm
+                    ok(hi.y-lo.y > 290.0f && hi.y-lo.y < 315.0f,
+                       "装配体总高约 306mm（变换已应用，不是未装配的 362mm）");
+                    // 同一零件 6 个实例必须各出一份几何
+                    ok(swm.triCount() > 15000, "6 个实例都展开（>15000 三角形）");
+                    ok(lastLoadWarning().find("未导入")!=std::string::npos,
+                       "不支持的 B 样条曲面仍然如实报数");
+                } else std::printf("    真实装配体加载失败: %s\n", swe.c_str());
+            } else {
+                std::printf("    [跳过] 未找到 sw_wobble.step，可运行 tools/fetch_real_samples.py\n");
+            }
         }
 
         // FBX 父链：只取直接父级会得到 x=5，正确应为 10+5

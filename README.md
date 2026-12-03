@@ -196,13 +196,13 @@ export_original_coords = 1   # 1=导出保留文件原始坐标；0（默认）=
 | GLB | glTF 2.0 二进制容器 | 完整 GLB 容器 | 同上，文件更小 |
 | FBX | 7.x 二进制 + ASCII 静态网格 | — | 读 Geometry / 多边形 / UV / 顶点色 / 简单 Model 变换 / GlobalSettings 单位与上轴；不支持 6.x、骨骼动画 |
 | DAE | COLLADA 1.4/1.5 三角形 / 多边形 | — | 读 source / accessor / 节点变换 / `map_Kd` 颜色与贴图 / `<unit>` 与 `up_axis` |
-| STEP / STP | AP203/214 B-rep 实用子集 | — | PLANE / 圆柱 / 圆锥参数面 + PCURVE 曲线采样 + 带孔面三角化；读全局单位并换算 mm；装配按 NAUO 判定父子后应用 `ITEM_DEFINED_TRANSFORMATION`；B 样条曲面 / NURBS 曲面不支持 |
+| STEP / STP | AP203/214 B-rep 实用子集 | — | PLANE / 圆柱 / 圆锥 / 球面 / 环面参数面 + 带孔面三角化；边曲线两条路径（优先 PCURVE，缺失时直接采样三维 LINE / CIRCLE / B 样条）；读全局单位换算 mm（SI 前缀 + 英制 `CONVERSION_BASED_UNIT`，英制优先）；装配按 NAUO 判父子后应用 `ITEM_DEFINED_TRANSFORMATION`，同零件多实例逐个展开；B 样条曲面 / NURBS 曲面不支持 |
 | USDZ / USDA / USD | ZIP 内的 USDA 文本层；裸 `.usda` 与文本 `.usd` 也可 | USDA / USD / USDZ | 读 Mesh points / faceVertexIndices / UV / 变换 / `metersPerUnit` 与 `upAxis`；USDC 二进制 crate 明确报错 |
 | VDB | OpenVDB 二进制 FloatGrid | — | 体素表面按立方体输出（跳过内部面）；不做 marching cubes，blosc 不支持 |
 
 `demo_model.ply/.off/.glb/.gltf` 是同一钻石模型的四份演示文件，可直接拖放或用 `python gui_capture.py gui_shots_new formats` 实拍。
 `ext_demo.fbx/.dae/.step/.usdz/.vdb` 是五种新格式的回归夹具（同一 1×1 平面或一小段体素），可用 `python gui_capture.py gui_shots_ext user_texture` + `PCB_CAPTURE_FILES` 复现实拍。
-glTF 读取是实用子集：处理 TRIANGLES / TRIANGLE_STRIP / TRIANGLE_FAN，支持 accessor sparse 覆盖、基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景选择。扩展格式中 USDZ / USDA / USD **可读写**（USDC 二进制 crate 仍不支持），FBX / DAE / STEP / VDB 只读；能力边界见上表。STEP 中不支持的曲面（B 样条 / NURBS）会统计丢面数并在状态栏与 HUD 用黄字提示，不再静默缺块；装配体会按产品结构应用零件变换，缺 NAUO 时提示方向为推断、`MAPPED_ITEM` 与未支持算子也会明确提示。VDB 导出暂未实现（需完整 OpenVDB tree/level-set 编码）。
+glTF 读取是实用子集：处理 TRIANGLES / TRIANGLE_STRIP / TRIANGLE_FAN，支持 accessor sparse 覆盖、基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景选择。扩展格式中 USDZ / USDA / USD **可读写**（USDC 二进制 crate 仍不支持），FBX / DAE / STEP / VDB 只读；能力边界见上表。STEP 中不支持的曲面（B 样条 / NURBS）会统计丢面数并在状态栏与 HUD 用黄字提示，不再静默缺块；装配体的零件位姿按 `ITEM_DEFINED_TRANSFORMATION` 的子→父变换（`P1·P2⁻¹`）实际应用，同一零件被多次装配时逐个实例展开，缺 NAUO 时提示方向为推断、`MAPPED_ITEM` 与未支持算子也会明确提示。以上已在真实 SolidWorks 2019 装配体（英寸、全程无 PCURVE、6 个铆钉实例）上核对：10 个装配变换与文件中的坐标原点逐个相等，8 英寸 = 203.20mm。VDB 导出暂未实现（需完整 OpenVDB tree/level-set 编码）。
 
 ## 预览
 
@@ -244,7 +244,7 @@ python full_check.py --quick          # 跳过 GUI 场景，只跑自检 + 资�
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅。
 - **GUI 参数面板已可选提供**（按 I），改 ini + F5 仍是默认、始终可用的工作流；面板不会写回 ini。
 - glTF 读取是实用子集：只显示基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）。
-- FBX / DAE / STEP / VDB 只进不出：FBX 不含骨骼 / 动画 / NURBS；DAE 不含完整材质与控制器；STEP 支持平面 / 圆柱 / 圆锥 B-rep 面与内孔（含 PCURVE 的线 / 圆 / B 样条），装配支持 `ITEM_DEFINED_TRANSFORMATION`（其它算子与 `MAPPED_ITEM` 会提示未展开），不读 B 样条曲面与 NURBS 曲面（丢面会明确提示）；VDB 是体素立方体表面而非等值面。USD 三种扩展名（USDA / USD 文本 / USDZ）可以另存为。
+- FBX / DAE / STEP / VDB 只进不出：FBX 不含骨骼 / 动画 / NURBS；DAE 不含完整材质与控制器；STEP 支持平面 / 圆柱 / 圆锥 / 球面 / 环面 B-rep 面与内孔（边曲线优先 PCURVE，缺失时直接采样三维线 / 圆 / B 样条），装配应用 `ITEM_DEFINED_TRANSFORMATION` 并逐实例展开（其它算子与 `MAPPED_ITEM` 会提示未展开），不读 B 样条曲面与 NURBS 曲面（丢面会明确提示）；VDB 是体素立方体表面而非等值面。USD 三种扩展名（USDA / USD 文本 / USDZ）可以另存为。
 
 ## 文件结构
 
@@ -256,7 +256,7 @@ ext_formats.h         FBX / DAE / STEP / VDB 只读 + USDZ/USDA/USD 读写接口
 ext_common.cpp        zlib 解压、ZIP 读取、轻量 XML 解析、多边形三角化
 fbx_io.cpp            FBX 7.x 二进制 / ASCII 静态网格（含 zlib 压缩数组）
 dae_io.cpp            COLLADA source / accessor / primitive / 节点变换
-step_io.cpp           STEP 实体扫描、PCURVE 曲线采样、参数曲面与带孔面三角化
+step_io.cpp           STEP 实体扫描、边曲线双路径（PCURVE / 三维采样）、5 类参数曲面、带孔面三角化、装配变换
 usdz_io.cpp           USDZ ZIP 解包 + USDA / 文本 USD Mesh 解析（crate 明确报错）
 vdb_io.cpp            OpenVDB 头 / grid index / leaf 体素表面提取
 ply_off_io.cpp        PLY（ASCII + 二进制）/ OFF（COFF/NOFF）读写
@@ -276,6 +276,7 @@ math3d.h              Vec3 / Mat4（复用自黑洞项目）
 selftest.cpp          无头回归自检（纳入构建，含切片/蒙皮/贴图/新格式/STEP 丢面/USD 边界/网格处理专项）
 gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL，18 个场景）
 full_check.py         全功能 + 资源占用检测，产出 test_reports/<时间戳>/report.md
+tools/fetch_real_samples.py  下载真实 CAD 样本（sw_wobble.step，不入库），自检据此跑真实文件专项
 demo_model.*          同一模型的 PLY / OFF / glTF / GLB 四份演示文件
 config*.ini           默认配置与各种示例
 TUTORIAL.md           配置预设与建模教程

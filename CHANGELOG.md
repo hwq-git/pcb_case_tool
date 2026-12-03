@@ -1,7 +1,28 @@
-# 变更说明（2026-11-28）
+# 变更说明（2026-12-03）
 
-> 七轮变更按时间倒序记录：新增五种只读格式 → OBJ 贴图位置修复 → 贴图颜色 / UV 修复 → 3D 文件贴图支持 → glTF/GLB 蒙皮修复 → `dev/3d-slicing`（3D 打印切片）→ `dev/next-stage`（可选 ImGui + 六格式）。
+> 变更按时间倒序记录（近两轮：真实 SolidWorks 装配体回灌验证 → STEP 装配变换 + CI 实跑；更早：宣称-实现对齐 → 五种只读格式 → OBJ 贴图修复 → 贴图颜色/UV → 贴图支持 → 蒙皮修复 → 3D 切片 → 可选 ImGui + 六格式）。
 > **配套文档**：[`README.md`](README.md) 用法、[`TUTORIAL.md`](TUTORIAL.md) 教程、[`PROJECT_STATUS.md`](PROJECT_STATUS.md) 完整状态与全量踩坑表、[`HANDOVER.md`](HANDOVER.md) 接手入口
+
+---
+
+## 本轮：真实 SolidWorks 装配体回灌验证（2026-12-03）
+
+**背景**：上一轮的装配方向只用自写夹具验证，夹具与解析器出自同一套理解，无法自证。本轮改用真实导出文件回灌，一次暴露 5 个夹具测不出的缺陷。
+
+| 类别 | 改动 |
+|---|---|
+| STEP 边曲线 | SolidWorks **完全不写 PCURVE**，新增 `CurveGeom3` / `parseCurveGeom3` / `evalBSpline3D` / `sampleCurve3D`：无 PCURVE 时直接采样三维 LINE / CIRCLE（含整圆）/ B 样条再反投影到参数域 |
+| STEP 单位 | `stepUnitToMM()` 去全部空白后匹配、**英制优先于 SI**、SI 分支要求窗口内有 `LENGTH_UNIT`；修掉 `SI_UNIT ( $, .METRE. )` 带空格与毫米抢先返回两个 bug |
+| STEP 实体扫描 | `subEntityArgs()` 改完整标识符边界匹配 + 容忍括号前空格，修掉 `REPRESENTATION_RELATIONSHIP (` 永不匹配、且新旧名互为前缀的误判 |
+| STEP 装配 | 新增别名传播（沿无变换 SRR 把变换扩散到带面的 `ADVANCED_BREP_SHAPE_REPRESENTATION`）；支持简单实体形式的 `SHAPE_REPRESENTATION_RELATIONSHIP`；**删除 rep 顺序反转分支的二次 `rigidInverse`**（实际算成了 `P2·P1⁻¹`）；同一零件多实例逐个展开（BFS + 深度/实例上限） |
+| STEP 曲面 | 新增 `SPHERICAL_SURFACE` / `TOROIDAL_SURFACE` 求值与反解；mesh 快捷路径放开到 kind 1/3/4。`sw_wobble.step` 缺面 71 → 13，三角形 9201 → 19907 |
+| 错误提示 | 空网格分流：0 个 `ADVANCED_FACE` → 「只有装配结构」；有面但全失败 → 报数量与支持曲面列表 |
+| CLI | 新增无头检查入口 `./pcb_case.exe --info <file>`，输出 `INFO_OK/TRIS/BBOX/SIZE/WARN/ERR` |
+| 夹具修正 | `ext_assembly_rev.step` 的 IDT 方向原与真实文件相反，连带断言「反转时取逆」一起改为「不取逆，仍在 +10」 |
+| 样本 | 新增 `tools/fetch_real_samples.py` 下载 `sw_wobble.step`（SW2019 / 英寸 / 6 铆钉实例）；样本不入库（体积 + 第三方版权），`.gitignore` 覆盖 |
+| 验证 | 自检 **235 / 235**（新增 5 条真实文件专项，缺文件时「[跳过]」）；10 个装配变换与文件坐标原点 **10/10 数值相等**；8 英寸 = 203.20mm |
+
+**真实样本实测**：`sw_wobble.step` 19907 三角形 / 203.20×305.94×198.95mm / 13 面（B 样条）未导入；`um_1159.step`（SW2015 单件）1540 三角形 / 430 面未导入；`linkrods.step`（EUCLID）4460 三角形 / 1 面；`screw.step`（EUCLID）零警告；`sw_fidget.step`（SW2025 仅结构）明确报「只有装配结构」。
 
 ---
 
@@ -9,7 +30,7 @@
 
 | 类别 | 改动 |
 |---|---|
-| STEP 装配 | 应用 `ITEM_DEFINED_TRANSFORMATION`（子→父 = P1·P2⁻¹）；按 CDSR→PDS→NAUO 判定父子，rep 顺序反转时取逆；多级按 rep 图累乘并带环保护 |
+| STEP 装配 | 应用 `ITEM_DEFINED_TRANSFORMATION`（子→父 = P1·P2⁻¹）；按 CDSR→PDS→NAUO 判定父子，rep 顺序反转时取逆；多级按 rep 图累乘并带环保护。**注：本条的「反转时取逆」已被上一条真实文件验证推翻并删除** |
 | 诚实边界 | `CARTESIAN_TRANSFORMATION_OPERATOR_3D` 与 `MAPPED_ITEM` 计数后提示；缺 NAUO 时提示方向为推断 |
 | 夹具 | 新增 `ext_assembly.step` / `ext_assembly_plain.step` / `ext_assembly_rev.step` |
 | CI | 文档校验步骤补 UCRT64 DLL 路径；脚本内强制 UTF-8 输出，修掉 Windows 终端打印中文崩溃 |

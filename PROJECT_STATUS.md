@@ -410,6 +410,40 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 
 **自检**：226 → 230（装配三项 + 缺 NAUO 警告一项）。
 
+### 3.25 真实 SolidWorks 装配体验证（2026-12-03，235 项自检）
+
+**背景**：3.24 的装配方向只用自写夹具验证过，夹具和解析器出自同一套理解，无法自证。本轮找真实导出文件回灌，一次暴露 5 个夹具永远测不出的缺陷。
+
+**样本来源**：本机无 SolidWorks / FreeCAD / CATIA。改为从 GitHub 拉社区上传的真实 SW 导出文件——`tools/fetch_real_samples.py` 下载 `sw_wobble.step`（SolidWorks 2019，英寸单位，6 个铆钉实例，约 1.1MB），**不入库**（体积 + 第三方版权），自检检测不到就打印「[跳过]」。另人工验过 SW2015 单件 `um_1159.step`、EUCLID 1998 `linkrods.step` / `screw.step`、SW2025 仅结构 `sw_fidget.step`。
+
+| # | 缺陷（真实文件才暴露） | 根因 | 修复 |
+|---|---|---|---|
+| 1 | 三个真实 SW 文件全部「未找到可三角化的曲面」 | **SW 完全不写 PCURVE**，边曲线只有三维 `LINE` / `CIRCLE` / `B_SPLINE_CURVE_WITH_KNOTS` | 新增 `CurveGeom3` / `parseCurveGeom3` / `evalBSpline3D` / `sampleCurve3D`：无 PCURVE 时直接采三维曲线再反投影到参数域 |
+| 2 | 单位不生效（wobble 出 14.24 而非 361.8mm） | `CONVERSION_BASED_UNIT` 匹配对空格敏感（SW 写 `SI_UNIT ( $, .METRE. )`），且 SI 分支先返回 | `stepUnitToMM()` 去全部空白后匹配，**英制优先**，SI 分支要求窗口内出现 `LENGTH_UNIT` |
+| 3 | `applied=0`，装配变换全部未匹配 | `subEntityArgs()` 要求 `NAME(` 无空格，SW 写 `REPRESENTATION_RELATIONSHIP (`；且新旧实体名互为前缀 | 改完整标识符边界匹配 + 容忍括号前空格 |
+| 4 | `faces=0`，变换作用不到几何 | SW 把面放在独立的 `ADVANCED_BREP_SHAPE_REPRESENTATION`，装配图连的是空 `SHAPE_REPRESENTATION`；且 `SHAPE_REPRESENTATION_RELATIONSHIP` 只有简单实体形式，原解析只认 `_WITH_TRANSFORMATION` | 新增第 5b 步**别名传播**（沿无变换 SRR 把变换扩散到带面的 rep）+ 支持简单实体形式 |
+| 5 | 实例半径对、角度错（(-36.1,13.5,71.4) vs 真值 (0,-13.5,-80)） | rep 顺序反转分支里多做了一次 `rigidInverse`，实际算的是 `P2·P1⁻¹` | 删掉二次取逆：`P1·P2⁻¹` 本身就是子→父 |
+
+**交叉核对**：用 Python 独立实现 4 种候选公式（`P1·P2⁻¹` / `P2·P1⁻¹` / 各自取逆）与文件中 11 个装配坐标原点比对，`P1·P2⁻¹` **10/10 精确相等**，其余三种全部不符——不是「看起来对」，是逐个数值对上。
+
+**顺带补齐**：球面 `SPHERICAL_SURFACE`、环面 `TOROIDAL_SURFACE`（`surfacePoint` / `surfaceInverse` + 网格快捷路径）。wobble 缺面 71 → 13，三角形 9201 → **19907**。
+
+**真实样本实测**（`--info`）：
+
+| 文件 | 结果 |
+|---|---|
+| `sw_wobble.step`（SW2019 / INCH / 装配） | 19907 三角形，203.20×305.94×198.95mm，13 面未导入（全是 B 样条曲面） |
+| `um_1159.step`（SW2015 / MM / 单件） | 1540 三角形，430 面未导入（B 样条 268 + 环解析失败 162） |
+| `linkrods.step`（EUCLID 1998） | 4460 三角形，1 面未导入 |
+| `screw.step`（EUCLID） | 1813 三角形，零警告 |
+| `sw_fidget.step`（SW2025 仅结构） | 明确报错「只有装配结构，没有几何面」 |
+
+**夹具修正**：`ext_assembly_rev.step` 的 IDT 方向原与真实文件相反，连带一条断言基于错误方向（「反转时取逆」）。两者一起改为「不取逆，子件仍在 +10」——真实文件证明顺序反转时不该再取逆。
+
+**自检**：230 → **235**（真实文件专项 5 条，检测不到文件即「[跳过]」不失败）。
+
+**新增错误分流**：0 个 `ADVANCED_FACE` → 「STEP 里没有几何面：只有装配结构…」；有面但全失败 → 报数量与支持列表。这两种以前都是同一句模糊提示。
+
 ### 4.1 提过的待办（本轮结清 6/7，详见 3.6）
 
 | 项 | 状态 | 备注 |
@@ -432,7 +466,7 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 - 渲染是单方向光 Blinn-Phong：**支持顶点色 / MTL `Kd` / PLY uchar 颜色 / COFF / glTF `COLOR_0` / 基础色贴图（glTF 与 OBJ MTL）；不支持法线贴图 / 完整 MTL 材质**；STL 无颜色信息
 - glTF 读取只处理三角形列表（mode=4）；**骨骼只还原静止姿态，不播动画、不做逐帧变形**；贴图只显示基础色，不读法线/粗糙度/自发光贴图 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）
 - 简化阈值默认 40000，现为 `ModelManager` 构造参数（`main.cpp` 传入），不再硬编码在 `main.cpp`；简化结果**仅用于显示**。
-- 五种新格式中 **USDZ / USDA / USD 已可读写**（USDC 仍明确报错），FBX / DAE / STEP / VDB 只读：FBX 限 7.x 静态网格，DAE 限常见几何与简单材质，STEP 支持 PLANE / CYLINDRICAL_SURFACE / CONICAL_SURFACE + PCURVE 与内孔（见 3.15），B_SPLINE_SURFACE / NURBS 仍跳过，VDB 输出体素立方体表面（不做等值面、blosc 不支持）。导出格式为 STL / OBJ / PLY / OFF / GLB / glTF / USDA / USD / USDZ；VDB 导出暂未实现，原因见 3.21。
+- 五种新格式中 **USDZ / USDA / USD 已可读写**（USDC 仍明确报错），FBX / DAE / STEP / VDB 只读：FBX 限 7.x 静态网格，DAE 限常见几何与简单材质，STEP 支持 PLANE / CYLINDRICAL_SURFACE / CONICAL_SURFACE / SPHERICAL_SURFACE / TOROIDAL_SURFACE + 内孔，边曲线优先 PCURVE、缺失时采三维曲线，装配应用 `ITEM_DEFINED_TRANSFORMATION`（见 3.24 / 3.25），B_SPLINE_SURFACE / NURBS 仍跳过，VDB 输出体素立方体表面（不做等值面、blosc 不支持）。导出格式为 STL / OBJ / PLY / OFF / GLB / glTF / USDA / USD / USDZ；VDB 导出暂未实现，原因见 3.21。
 - HUD 依赖 Windows GDI（`gdi32`）与 comdlg32（`file_dialog.cpp` 有非 Windows 的空实现，但GL 主程序本就只跑 Windows）
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅
 - **切片是实用子集而非完整切片器**：轮廓缝合依赖截面线段端点精确重合，自相交/非流形网格会得到错误轮廓；偏移用角平分线法，尖角会限幅。无回抽 / 多材料 / 支撑 / 桥接；填充为单向光栅，层间不交替角度。G-code 是可打印的几何骨架，生产前建议在专业切片软件里核对参数。SVG/DXF 是尽力实现，失败只报错不影响 G-code。
@@ -445,7 +479,7 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 - ✅ ImGui 为可选依赖：`third_party/imgui/` vendored，中文字体依赖 `C:/Windows/Fonts/simhei.ttf`（缺失时退回内置字形）。
 - ✅ 切片引擎零图形依赖，纳入 `CORE_SOURCES`；自检 21 项专项覆盖求交/闭环/层高/内孔/G-code/SVG/DXF。
 - 临时测试产物 `selftest_slice.*` / `slice_output.*` / `tmp_*` 已加入 `.gitignore`。
-- 仍无 CI、无单元测试框架（自检是单文件断言式，够用但不是框架）。
+- ✅ **CI 已落地**：GitHub Actions（windows-latest + UCRT64）跑构建 + 自检 + no-ImGui 构建 + 文档校验，`1ee0635` 双绿；仍无单元测试框架（自检是单文件断言式，够用但不是框架）。
 - ✅ 已用 `-DPCB_ENABLE_IMGUI=OFF` 重建并跑 206 项自检（含蒙皮、贴图、STEP B-rep 与 USD 导出专项），全绿，exe 正常生成。
 - 旧预览图（`preview_sphere.png` 等）是改动前的快照，不含新状态栏；新预览图由实拍脚本生成。
 - 文档与代码同步靠人工。
@@ -486,6 +520,12 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 | 四边形孔只补出一个三角形 | 补洞环遍历时闭合边没有计入 `loop`，4 边环被当成 3 边 | 闭合边也 push 到 loop 后再耳切；补洞后开放边必须归零 |
 | USDZ 导入端报 ZIP 结构错误 | local header 数据起点未按 64 字节对齐；用 Deflate 也不合规 | 写 Store ZIP，用 local extra field 补齐到 64 字节，USDA 作第一条目 |
 | `git push` 一直 TLS 握手失败 | 本机 schannel 与 OpenSSL/HTTP2 组合不稳定 | `git -c http.version=HTTP/1.1 -c http.sslBackend=openssl push <token-url> main`；用 GitHub API 核验远端 SHA |
+| 真实 SolidWorks 文件全部「未找到可三角化的曲面」 | SW **完全不写 PCURVE**，边曲线只有三维形式 | 新增 `sampleCurve3D`：无 PCURVE 时直接采样三维 LINE / CIRCLE / B 样条再反投影 |
+| 英寸文件量出来是毫米的 1/25.4 | 单位实体写作 `SI_UNIT ( $, .METRE. )`（括号前有空格），且 SI 分支先返回，毫米赢过英寸 | `stepUnitToMM()` 去空白匹配 + 英制优先 + SI 要求窗口内有 `LENGTH_UNIT` |
+| 装配变换 `applied=0` | `subEntityArgs()` 硬要求 `NAME(`，SW 写 `REPRESENTATION_RELATIONSHIP (`；且新名是旧名前缀 | 完整标识符边界匹配 + 跳过括号前空白 |
+| 变换能匹配但 `faces=0` | SW 把面放在单独的 `ADVANCED_BREP_SHAPE_REPRESENTATION`，装配图连的是空 `SHAPE_REPRESENTATION`；`SHAPE_REPRESENTATION_RELATIONSHIP` 还有无变换的简单实体形式 | 沿别名图传播变换；`repRelationship()` 支持简单实体 |
+| 实例半径对、角度错 | rep 顺序反转分支多做一次 `rigidInverse`，算成 `P2·P1⁻¹` | 删除二次取逆；用 Python 独立比对 4 种公式，`P1·P2⁻¹` 10/10 相等 |
+| GUI 截图仍是旧文案 | `gui_capture.py` 跑根目录旧 exe，`build/` 才是新版 | 先 `cp build/pcb_case.exe ./pcb_case.exe` 再实拍 |
 
 **排查思路上最有价值的两条**：
 1. 路径编码问题用**对照实验**定位：同一文件 UTF-8 中文路径失败 / 复制到英文路径成功 → 与解析器无关。
@@ -525,6 +565,8 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 | `8509676` | `full_check.py`：206 项自检 + 18 GUI 场景 + CPU/RSS/句柄采样，自动产出检测报告 |
 | `1054d84` | dev 分支合并到 main 后的文档同步 |
 | `22bd51f` | Release v1.0.2 文档同步；两个包重编译并发布（依赖扫描缺失为 0） |
+| `7cdc14a` | 应用 STEP 装配变换（`ITEM_DEFINED_TRANSFORMATION`）+ CI 文档校验修复（230 项） |
+| `1ee0635` | 装配推断提示覆盖「NAUO 存在但与 rep 归属不一致」；CI 双绿 |
 
 ---
 
@@ -535,7 +577,8 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 - **GUI 实拍**：`python gui_capture.py gui_shots`（ctypes 枚举窗口 → GDI `BitBlt`/`GetDIBits` → 纯 Python zlib 写 PNG，无 PIL），脚本会模拟按键、`WM_DROPFILES` 多文件拖放、另存为对话框。启动 exe 时要用**项目根目录的绝对路径**（DLL 都在那里）并设 `GALLIUM_DRIVER=llvmpipe`。
 - **拖放模拟**：`PostMessageW(WM_DROPFILES=0x0233)` + `GlobalAlloc/GlobalLock`；ctypes 必须显式设 `restype/argtypes` 为 `c_void_p`，否则 64 位句柄被截断。
 - **射线验证开孔**：Möller–Trumbore 求交，检查孔中心处厚度区间内无面、非开孔区有面（比肉眼看截图可靠）。
-- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 206 项）；也可单独跑 `./build/selftest.exe`。
+- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 235 项）；也可单独跑 `./build/selftest.exe`。其中 5 项依赖真实 SolidWorks 样本，未下载时打印「[跳过]」不失败（`python tools/fetch_real_samples.py`）。
+- **真实 CAD 文件回灌**：自写夹具和解析器出自同一套理解，测不出共同误解。拿真实导出器产出回灌（`./pcb_case.exe --info x.step` 看三角形/包围盒/丢面数），再用 Python 独立实现候选公式与文件真值逐个比对——本轮就是靠这个把「装配方向」从「看着对」变成「10/10 数值相等」。
 - **全功能 + 资源检测**：`python full_check.py`（或 `--quick` 跳过 GUI）跑自检、18 个 GUI 场景与三类负载采样，报告落在 `test_reports/<时间戳>/report.md`；资源数据来自 Psapi/kernel32，不依赖 psutil。
 - **蒙皮可见性验证**：合成带骨骼 glTF 断言关节矩阵生效且不重复施加节点变换；真实角色用 GUI 实拍确认（只看 HUD 面数不够 —— 顶点在绑定空间时面数照样正确）。
 - **切片正确性验证**：无头切片盒体 / 圆管 / 球体，断言层数、轮廓闭合、even-odd 内孔不填充；G-code 断言指令齐全 + E 单调递增；`buildGCode` 不写文件便于直接比对字符串。
@@ -547,10 +590,11 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 
 ## 8. 下一个会话的建议起点
 
-1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、九种格式写出、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图、OBJ UV 修复、STEP B-rep 曲面导入与跨接缝圆锥面修复、USD 导出与网格处理改进均已落地；206 项自检与 GUI 实拍同步完成。
-2. 若继续完善，按性价比排序：切片填充优化（层间交替角度 / 回抽 / 搭接）、凹轮廓（even-odd 多区间，不引入 CSG）、glTF 法线/粗糙度贴图与动画姿势、`O` 多选与另存为补实拍。
-3. ImGui 面板目前只改内存参数、不写回 ini；如需固化参数，可做「导出当前参数为新 ini」按钮。
-4. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑 206 项自检并全绿（切片、蒙皮、贴图、STEP 解析与 USD 导出都不依赖 ImGui，已实测）。
+1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、九种格式写出、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图、OBJ UV 修复、STEP B-rep 曲面导入、USD 导出与网格处理、STEP 装配变换（真实 SW 文件核对）均已落地；**235 项自检**与 GUI 实拍同步完成，CI 在 GitHub Actions 上双绿。
+2. 若继续完善，按性价比排序：**B 样条曲面**（`sw_wobble.step` 仅剩 13 面 / `um_1159.step` 268 面卡在这里，是当前唯一「系统性缺块」）、`um_1159.step` 的 162 个环解析失败、切片填充优化（层间交替角度 / 回抽 / 搭接）、凹轮廓（even-odd 多区间，不引入 CSG）、glTF 法线/粗糙度贴图与动画姿势。
+3. **补更多导出器样本**：目前只有 SW 2019/2025 与 EUCLID 1998，FreeCAD / CATIA / NX / Creo / Inventor 全无样本，`P1·P2⁻¹` 的方向假设在其它写出器上仍未验证。扩充 `tools/fetch_real_samples.py` 是最高性价比的下一步。
+4. ImGui 面板目前只改内存参数、不写回 ini；如需固化参数，可做「导出当前参数为新 ini」按钮。
+5. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑自检并全绿（切片、蒙皮、贴图、STEP 解析与 USD 导出都不依赖 ImGui，已实测）。
 
 **不要做的事**：不要把项目拉回「动画软件 / 编辑器」方向；不要为了「纯 C」推翻现有 C++11 代码；不要移除 `config.ini` + 快捷键替代方案；不要为圆形开孔贸然引入 CSG 库（轮廓条带化已经够用，破坏零外部几何依赖不划算）。
 
@@ -577,7 +621,11 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 | `case_builder.h/cpp` | 配置解析（含 5 个颜色字段）、轮廓开孔、外壳与 5 种形状生成、分件生成 |
 | `math3d.h` | `Vec3` / `Mat4`（复用自 `blackhole_simulation`） |
 | `slicer.h/cpp` | 3D 切片引擎（三角-平面求交 / 轮廓缝合 / 外壳偏移 / 填充 / G-code·SVG·DXF / ini 解析） |
-| `selftest.cpp` | 206 项无头回归自检（含 21 项切片专项 + 3 项蒙皮专项 + 20 项贴图专项 + 4 项 STEP B-rep + 11 项格式/孔壁/接缝专项 + 16 项 USD 导出/网格处理专项，纳入 CMake 与构建脚本） |
+| `selftest.cpp` | **235 项**无头回归自检（含 21 项切片 + 3 项蒙皮 + 20 项贴图 + 4 项 STEP B-rep + 11 项格式/孔壁/接缝 + 16 项 USD/网格处理 + 4 项装配变换 + **5 项真实 SW 文件专项**，纳入 CMake 与构建脚本） |
+| `tools/fetch_real_samples.py` | 下载真实 CAD 样本（`sw_wobble.step`，SW2019 英寸装配，约 1.1MB）到项目根，不入库 |
+| `tools/check_docs.py` | 文档-代码一致性校验（格式数、界面文案、自检项数、配置份数），CI 与本地都跑 |
+| `sw_wobble.step`（不入库） | 真实 SW2019 装配：19907 三角形 / 203.20×305.94×198.95mm / 13 面（B 样条）未导入 |
+| `.github/workflows/ci.yml` | UCRT64 构建 + 自检 + no-ImGui 构建 + 文档校验，已在 Actions 双绿 |
 | `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图），18 个场景 |
 | `full_check.py` | 全功能 + 资源占用检测脚本，产出 `test_reports/<时间戳>/report.md`；目录已 `.gitignore` |
 | `demo_model.ply/.off/.glb/.gltf` | 同一模型的四种新格式演示文件 |
