@@ -5,7 +5,7 @@
 > **更新时间**：2026-12-02（USD 导出 + 网格处理 + full_check.py 已并入 main，206 项自检；Release v1.0.2 双版本）
 > **Git 状态**：`main` 分支，已快进合并 `dev/vdb-usd-mesh-opt`（USD 导出 + 网格处理 + `full_check.py`，206 项自检）；最新 Release `v1.0.2`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2 （GPU / Software 两个 zip，含 USD 导出与网格处理改进，完整依赖）；历史 Release `v1.0.1`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.1 ；历史 Release `v1.0.0`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.0 ；历史修复 `5984a3c`（STEP B-rep 曲面与内孔修复，178→182 项）、`1bc6379`（新格式同步）、`45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
-> **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、12 份配置、README/TUTORIAL、7 张预览图
+> **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、11 份配置（config.ini + 10 个形状/场景）、README/TUTORIAL、7 张预览图
 
 ---
 
@@ -123,10 +123,10 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | 项 | 实现 | 验证 |
 |---|---|---|
 | 窗口内状态栏 / 文字提示 | `hud.h/cpp`：GDI 把中文画进 32bpp DIB，上传为 GL 纹理，屏幕空间 quad 叠加；顶部信息条 + 底部最近 4 条消息（按级别着色）+ H 帮助面板 | GUI 实拍：中文清晰、无乱码、无上下翻转；导出/加载/切换消息逐条可见 |
-| 顶盖 / 底盒分件导出 | `buildCaseParts(cfg, base, lid)`：`buildCase()` = 二者合并；`Shift+S` → `case_bottom.stl` + `case_lid.stl`，`Shift+E` 导出 OBJ | 实拍消息：644 + 12 三角形；自检「整体 = 底盒 + 顶盖」12 份配置全过 |
+| 顶盖 / 底盒分件导出 | `buildCaseParts(cfg, base, lid)`：`buildCase()` = 二者合并；`Shift+S` → `case_bottom.stl` + `case_lid.stl`，`Shift+E` 导出 OBJ | 实拍消息：644 + 12 三角形；自检「整体 = 底盒 + 顶盖」11 份配置全过 |
 | 圆形 / 异形开孔 | `round_cutout` / `ellipse_cutout` / `poly_cutout` / `round_slot` / `ellipse_slot` / `poly_slot`；统一 `Profile` 轮廓 + 条带化带斜面六面体，**没有引入 CSG** | 自检用射线证明孔中心贯通、非开孔区实心、存在倾斜孔壁；实拍圆孔/三角孔/六边形孔边缘平滑 |
 | 导入模型导出 / 另存 | 查看模式 `S`/`E` 导出 `model_export.*`，用**未简化的原始网格**；`Ctrl+S` 调 `GetSaveFileNameW` 自选文件名与格式；`O` 用 `GetOpenFileNameW` 多选 | 实拍 `my_custom_name.obj` 导出成功（首行 `# PCB Case Tool - generated`）；导入模型导出 8 三角形 STL |
-| OBJ 导出 | `saveOBJ`（`v` / `vn` / `f a//a`）+ `saveMeshAuto` 按扩展名分派 | 12 份配置 STL/OBJ 导出回读面数一致；未知扩展名被拒绝 |
+| OBJ 导出 | `saveOBJ`（`v` / `vn` / `f a//a`）+ `saveMeshAuto` 按扩展名分派 | 11 份配置 STL/OBJ 导出回读面数一致；未知扩展名被拒绝 |
 | 多文件拖放 | `dropCB` 遍历全部路径；模型列表沿 X 并排，`[` `]` 切换单件、`A` 显示全部、命令行也支持多个模型 | 实拍「已加载 3 个文件，672 → 672 三角形」并排 3 个模型；`]` 切换到 `模型 1/3` |
 
 配套交付：`selftest.cpp`（97 项无头回归自检，接入 `build_mingw.sh`，失败即中断构建）、
@@ -153,10 +153,10 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 |---|---|---|
 | ImGui 可选面板 | `third_party/imgui/` vendored v1.90.9（MIT）；`ui_panel.h/cpp` 封装；按 **I** 开关；可改 shape/尺寸/颜色并「应用并重建」，「从 ini 重载」，面板内选模型/导出格式 | 实拍 `gui_shots_new/shot_imgui.png` 中文可读；`shot_imgui_closed.png` 证明 I 可关闭；`-DPCB_ENABLE_IMGUI=OFF` 构建 + 121 自检 + exe 启动均通过 |
 | 替代方案保留 | 面板不写回 ini；`config.ini` + F5 / 快捷键照旧；关闭 ImGui 时 `UiPanel` 全部接口为 no-op | 代码中 `keyCB` 在面板未捕获文本时优先处理 I，其它快捷键仍由原逻辑处理 |
-| main.cpp 分层 | `mesh_io.cpp` 统一 6 格式分派；`ply_off_io.cpp` / `gltf_io.cpp` 新格式；`model_manager.cpp` 加载/简化/并排/切换/导出网格收集 | `selftest` 第 6 节直接测 `ModelManager`，无需 OpenGL |
+| main.cpp 分层 | `mesh_io.cpp` 统一全部格式分派；`ply_off_io.cpp` / `gltf_io.cpp` 新格式；`model_manager.cpp` 加载/简化/并排/切换/导出网格收集 | `selftest` 第 6 节直接测 `ModelManager`，无需 OpenGL |
 | PLY / OFF | PLY 读 ASCII + binary_little_endian（property list 计数/索引类型可配置），写 ASCII + uchar 颜色；OFF 读 OFF/COFF/NOFF，写 COFF | 三种格式回读面数一致；PLY 量化颜色误差 ≤1/255；COFF 颜色无损 |
 | glTF 2.0 / GLB | 内嵌极简 JSON 解析 + base64；读 POSITION/NORMAL/COLOR_0/indices、节点 matrix/TRS；写完整 GLB 或 data URI `.gltf`；**后续补充 CPU 蒙皮静止姿态（见 3.10）** | GLB / glTF 回读 8 面一致；`COLOR_0` 导出回读一致 |
-| 文件对话框 | 过滤器由 `mesh_io.cpp` 统一生成，打开/另存都覆盖 6 格式；无扩展名按过滤器补后缀 | 代码路径 + 自检覆盖分派，另存为对话框沿用剪贴板粘贴手法 |
+| 文件对话框 | 过滤器由 `mesh_io.cpp` 统一生成，打开/另存路径共用 `mesh_io.cpp` 的格式表；无扩展名按过滤器补后缀（后缀表与过滤器同源） | 代码路径 + 自检覆盖分派，另存为对话框沿用剪贴板粘贴手法 |
 
 演示文件：`demo_model.ply/.off/.glb/.gltf`（同一钻石模型），实拍 `gui_shots_new/shot_formats.png` 显示 4 个并排。
 
@@ -370,6 +370,28 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 ---
 
 ## 4. 未完成 / 已知限制
+
+
+### 3.23 宣称-实现对齐与产品化批次（2026-12-03，226+ 项自检 + GUI 实拍通过）
+
+**背景**：对 README / TUTORIAL / 源码做交叉审计，发现 4 处「文档宣称了、代码没做到」以及若干格式健壮性缺口，逐条修复并配回归断言。
+
+| 修复 | 实现 | 验证 |
+|---|---|---|
+| `.usd` 只能写不能读 | `mesh_io.cpp` 增加 `usd` 分派与扩展名/过滤器；`usdz_io.cpp` 识别 `PXR-USDC` crate 魔数并明确报错 | 文本 `.usd` 往返 2 面；crate 文件被拒绝且 err 含 crate |
+| `hole` 第三个参数（孔径）被忽略 | `case_builder.cpp` 逐孔 `rIn = h.d/2`，缺省回退全局 `post_hole_r` | 孔内半径 1.6（非 1.0）、0.25、回退 1.0 三条断言 |
+| 另存为选 USD 会静默写出 `.stl` | 保存过滤器与默认后缀共用 `kSaveFormats` 一张表，`file_dialog.cpp` 不再写死 6 项 | 过滤器/后缀同为 8 项且末两项为 USDA/USDZ |
+| STEP 未支持曲面静默丢面 | 统计未支持曲面/无边界/环失败面数，写入 `lastLoadWarning()`，HUD 黄字显示 | B 样条 STEP 报「未导入」；完整 STEP 无警告 |
+| 切片内孔壳偏移方向反了 | 嵌套深度奇偶判定孔环，`offsetPath` 支持 `isHole` 反向 | 圆管外 9.8 / 内 5.2（不再是 4.8） |
+| 顶盖是一整块平板 | 加 0.8×1.2mm 定位唇边；分件导出时顶盖平移落到打印床 | 唇边高度与 4 段几何断言；导出 minY≈0 |
+| STEP 不读单位 | `stepUnitToMM()`：SI_UNIT 前缀与 INCH/FOOT/MIL 换算 | 英制夹具按 25.4 放大 |
+| STEP 装配不应用变换 | 明确提示「装配体，相对位置未应用」，不假装正确 | 夹具触发警告 |
+| FBX 只应用直接父级 | 沿父链累乘 Lcl，带环保护（反序匹配会把父子互相回指） | 父 +10、子 +5 → x=15 |
+| 文档数字漂移 | `pcb_case --formats` 输出真实格式表；`tools/check_docs.py` 校验格式数/自检项/配置份数/界面文案 | 17 项检查通过 |
+
+**产品化**：`connectors.h/cpp` 内置 8 种连接器面板尺寸（usb_c/usb_a/micro_usb/mini_usb/hdmi/rj45/dc5521/db9），`connector = 型号, 面, u, v` + `connector_tol`；越界与未知型号直接报错。`export_original_coords = 1` 保留导入模型原始坐标。CI 增加 GitHub Actions（UCRT64 构建 + selftest + ImGui 关闭构建 + 文档校验）。
+
+**踩坑**：FBX 父链回溯里为兼容「父子反序写法」而做的反向查找，会在正常文件上把子→父边当成父→子，形成环并累乘 32 层（15 → 240）。父链只沿一个方向走，环保护用 visited 集合。
 
 ### 4.1 提过的待办（本轮结清 6/7，详见 3.6）
 

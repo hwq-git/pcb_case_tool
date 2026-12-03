@@ -181,7 +181,7 @@ void Hud::rebuild(int fbW,int fbH) {
         bl.push_back(HudLine{pre+m.text,c,12,(int)(22+i*21),fbW-24,21,14,false,false});
     }
     if(shown==0)
-        bl.push_back(HudLine{"[..] 就绪。拖放 STL/OBJ 文件到窗口即可查看，或按 F5 重建外壳。",
+        bl.push_back(HudLine{"[..] 就绪。拖放 3D 文件到窗口即可查看，或按 F5 重建外壳。",
                              DIM,12,22,fbW-24,20,14,false,false});
     bl.push_back(HudLine{"拖放/按 O 打开  |  [ ] 切换模型  A 全部  |  S 导出 STL  E 导出 OBJ  Shift+S 分件  Ctrl+S 另存为  |  H 帮助",
                          RGBC(112,122,140),12,112,fbW-24,18,12,false,false});
@@ -195,13 +195,13 @@ void Hud::rebuild(int fbW,int fbH) {
     const char* help[] = {
         "左键拖拽 旋转视角    右键拖拽 平移    滚轮 缩放",
         "F5   重载配置并重建外壳（同时回到建模模式）",
-        "O    打开文件对话框（可多选 STL/OBJ）",
-        "拖放 直接把一个或多个 STL/OBJ 拖进窗口",
+        "O    打开文件对话框（可多选 STL/OBJ/PLY/OFF/glTF/GLB/FBX/DAE/STEP/USD/VDB）",
+        "拖放 直接把一个或多个 3D 文件拖进窗口（可搭配图片贴图）",
         "[ ]  在多文件查看时切换上一个 / 下一个模型",
         "A    显示全部已加载模型",
         "S    快速导出 STL     E  快速导出 OBJ",
         "Shift+S / Shift+E   分件导出底盒 + 顶盖",
-        "Ctrl+S  另存为：自选文件名与 STL/OBJ 格式",
+        "Ctrl+S  另存为：9 种导出格式（stl/obj/ply/off/glb/gltf/usda/usd/usdz）",
         "C    顶点颜色开关（OBJ 顶点色 / MTL Kd，关闭则用统一颜色）",
         "W 线框   B PCB 板   K 占位盒   G 网格   R 重置相机",
         "H    显示 / 隐藏本帮助",

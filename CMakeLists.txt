@@ -23,6 +23,7 @@ set(CORE_SOURCES
     usdz_io.cpp
     vdb_io.cpp
     case_builder.cpp
+    connectors.cpp
     model_manager.cpp
     slicer.cpp
 )

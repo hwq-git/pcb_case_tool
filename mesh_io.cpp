@@ -14,8 +14,11 @@ static std::string lowerExt(const std::string& path) {
     return e;
 }
 
+static std::string gLoadWarn;
+
 bool loadMeshAuto(const std::string& path, Mesh& out, std::string* err) {
     std::string ext=lowerExt(path);
+    gLoadWarn.clear();
     if (ext=="stl") return loadSTL(path,out,err);
     if (ext=="obj") return loadOBJ(path,out,err);
     if (ext=="ply") return loadPLY(path,out,err);
@@ -24,16 +27,21 @@ bool loadMeshAuto(const std::string& path, Mesh& out, std::string* err) {
     if (ext=="glb") return loadGLTF(path,out,err);
     if (ext=="fbx") return loadFBX(path,out,err);
     if (ext=="dae") return loadDAE(path,out,err);
-    if (ext=="step"||ext=="stp") return loadSTEP(path,out,err);
-    if (ext=="usdz"||ext=="usda") return loadUSDZ(path,out,err);
+    if (ext=="step"||ext=="stp") {
+        bool ok=loadSTEP(path,out,err);
+        gLoadWarn=stepLoadWarning();
+        return ok;
+    }
+    if (ext=="usdz"||ext=="usda"||ext=="usd") return loadUSDZ(path,out,err);
     if (ext=="vdb") return loadVDB(path,out,err);
     if (err) *err="不支持的格式: "+(ext.empty()?"(无扩展名)":"."+ext)
                   +"（支持 STL / OBJ / PLY / OFF / glTF / GLB / FBX / DAE / STEP / STP / USDZ / USDA / USD / VDB；FBX/DAE/STEP/VDB 只读）";
     return false;
 }
 
-bool saveMeshAuto(const std::string& path, const Mesh& m, std::string* err) {
-    std::string ext=lowerExt(path);
+std::string lastLoadWarning() { return gLoadWarn; }
+
+bool saveMeshAuto(const std::string& path, const Mesh& m, std::string* err) {    std::string ext=lowerExt(path);
     if (ext=="stl") return saveSTL(path,m,err);
     if (ext=="obj") return saveOBJ(path,m,err);
     if (ext=="ply") return savePLY(path,m,err);
@@ -47,7 +55,7 @@ bool saveMeshAuto(const std::string& path, const Mesh& m, std::string* err) {
 }
 
 std::vector<std::string> supportedLoadExtensions() {
-    return {"stl","obj","ply","off","glb","gltf","fbx","dae","step","stp","usdz","vdb"};
+    return {"stl","obj","ply","off","glb","gltf","fbx","dae","step","stp","usdz","usda","usd","vdb"};
 }
 std::vector<std::string> supportedSaveExtensions() {
     return {"stl","obj","ply","off","glb","gltf","usda","usd","usdz"};
@@ -60,8 +68,8 @@ static void addFilter(std::string& s, const char* label, const char* pattern) {
 
 std::string loadFilterText() {
     std::string s;
-    addFilter(s,"全部可打开格式 (*.stl;*.obj;*.ply;*.off;*.glb;*.gltf;*.fbx;*.dae;*.step;*.stp;*.usdz;*.vdb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif)",
-              "*.stl;*.obj;*.ply;*.off;*.glb;*.gltf;*.fbx;*.dae;*.step;*.stp;*.usdz;*.vdb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif");
+    addFilter(s,"全部可打开格式 (*.stl;*.obj;*.ply;*.off;*.glb;*.gltf;*.fbx;*.dae;*.step;*.stp;*.usdz;*.usda;*.usd;*.vdb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif)",
+              "*.stl;*.obj;*.ply;*.off;*.glb;*.gltf;*.fbx;*.dae;*.step;*.stp;*.usdz;*.usda;*.usd;*.vdb;*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif");
     addFilter(s,"STL 文件 (*.stl)","*.stl");
     addFilter(s,"OBJ 文件 (*.obj)","*.obj");
     addFilter(s,"PLY 文件 (*.ply)","*.ply");
@@ -70,7 +78,7 @@ std::string loadFilterText() {
     addFilter(s,"Autodesk FBX (*.fbx)","*.fbx");
     addFilter(s,"COLLADA (*.dae)","*.dae");
     addFilter(s,"STEP (*.step;*.stp)","*.step;*.stp");
-    addFilter(s,"USDZ / USDA (*.usdz;*.usda)","*.usdz;*.usda");
+    addFilter(s,"USDZ / USDA / USD (*.usdz;*.usda;*.usd)","*.usdz;*.usda;*.usd");
     addFilter(s,"OpenVDB (*.vdb)","*.vdb");
     addFilter(s,"贴图文件 (*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif)","*.png;*.jpg;*.jpeg;*.bmp;*.tga;*.gif");
     addFilter(s,"所有文件 (*.*)","*.*");
@@ -78,16 +86,30 @@ std::string loadFilterText() {
     return s;
 }
 
+// 保存过滤器与「无扩展名时的默认后缀」共用一张表，避免两处各写一份后漂移。
+struct SaveFormatDef { const char* label; const char* pattern; const char* ext; };
+static const SaveFormatDef kSaveFormats[] = {
+    {"二进制 STL (*.stl)",            "*.stl",        "stl"},
+    {"Wavefront OBJ (*.obj)",         "*.obj",        "obj"},
+    {"Stanford PLY (*.ply)",          "*.ply",        "ply"},
+    {"OFF 网格 (*.off)",              "*.off",        "off"},
+    {"GLB 二进制 glTF (*.glb)",       "*.glb",        "glb"},
+    {"glTF 内嵌数据 (*.gltf)",        "*.gltf",       "gltf"},
+    {"USDA 文本 (*.usda;*.usd)",      "*.usda;*.usd", "usda"},
+    {"USDZ 包 (*.usdz)",              "*.usdz",       "usdz"},
+};
+static const int kSaveFormatCount = (int)(sizeof(kSaveFormats)/sizeof(kSaveFormats[0]));
+
 std::string saveFilterText() {
     std::string s;
-    addFilter(s,"二进制 STL (*.stl)","*.stl");
-    addFilter(s,"Wavefront OBJ (*.obj)","*.obj");
-    addFilter(s,"Stanford PLY (*.ply)","*.ply");
-    addFilter(s,"OFF 网格 (*.off)","*.off");
-    addFilter(s,"GLB 二进制 glTF (*.glb)","*.glb");
-    addFilter(s,"glTF 内嵌数据 (*.gltf)","*.gltf");
-    addFilter(s,"USDA 文本 (*.usda;*.usd)","*.usda;*.usd");
-    addFilter(s,"USDZ 包 (*.usdz)","*.usdz");
+    for (int i=0;i<kSaveFormatCount;++i)
+        addFilter(s, kSaveFormats[i].label, kSaveFormats[i].pattern);
     s.push_back('\0');
     return s;
+}
+
+std::vector<std::string> saveFilterDefaultExtensions() {
+    std::vector<std::string> v;
+    for (int i=0;i<kSaveFormatCount;++i) v.push_back(kSaveFormats[i].ext);
+    return v;
 }

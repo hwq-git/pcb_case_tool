@@ -7,7 +7,7 @@
 **现成下载**：[GitHub Release v1.0.2](https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2) 提供 [硬件加速版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.2/pcb_case_tool_gpu_v1.0.2.zip) 与 [软件渲染版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.2/pcb_case_tool_software_v1.0.2.zip) 两个 zip，解压即用（依赖已补全，软件版无需安装 MSYS2）。
 
 - 窗口内自带状态栏与消息历史，不开控制台也能看到加载结果、报错和导出结果（按 **H** 看窗口内帮助）。
-- 侧壁与平板支持**矩形 / 圆形 / 椭圆 / 任意多边形**开孔，不依赖 CSG 库。
+- 侧壁与平板支持**矩形 / 圆形 / 椭圆 / 凸或星形简单多边形**开孔，不依赖 CSG 库（凹轮廓的凹陷会被填平，见「已知限制」）。
 - 支持多文件拖放并排查看、单个/全部切换、整体或分件导出、另存为自定义文件名。
 - **颜色渲染 / 贴图**：OBJ 顶点色（`v x y z r g b`）与 MTL `Kd` 材质色可直接显示；glTF `baseColorTexture`、OBJ+MTL `map_Kd` 与随模型打开的图片文件会显示为基础色贴图；外壳/板子/模型/网格颜色也能在 ini 里配置，按 **C** 一键切换顶点色（贴图仍保留）。
 
@@ -19,7 +19,7 @@
 ## 快速开始
 
 ```bash
-# 编译（会自动跑一遍 206 项无头回归自检）
+# 编译（会自动跑一遍无头回归自检，项数以输出为准）
 ./build_mingw.sh
 
 # 运行（llvmpipe 软件渲染，必须走这个脚本）
@@ -46,7 +46,7 @@ cmake --build build_noimgui -j4
 |---|---|
 | 左键拖拽 / 右键拖拽 / 滚轮 | 旋转 / 平移 / 缩放 |
 | **F5** | 重载配置并重建外壳（同时回到建模模式） |
-| **O** | 打开文件对话框（可多选 6 种模型格式与图片；图片作为贴图） |
+| **O** | 打开文件对话框（可多选 12 类模型格式 / 14 个扩展名与图片；图片作为贴图） |
 | **拖放文件** | 把一个或多个 3D 模型（可搭配图片）拖进窗口，多个模型自动并排 |
 | **[** / **]** | 多文件查看时切换上一个 / 下一个模型 |
 | **A** | 显示全部已加载模型 |
@@ -135,6 +135,16 @@ poly_slot      = 40,-30, 70,-30, 85,0, 70,30, 40,30, 25,0   # 六边形孔
 slot           = 0, 50, 60, 12           # 平板矩形槽（旧语法，继续支持）
 ```
 
+连接器开口库（按标准面板尺寸生成，自动加装配余量）：
+
+```ini
+connector_tol = 0.2                     # 单边余量，默认 0.2mm
+connector = usb_c, front, 0, 6.0        # 型号, 面, u中心, 距盒底高度
+# 可用型号: usb_c / usb_a / micro_usb / mini_usb / hdmi / rj45 / dc5521 / db9
+```
+
+型号未知或开口超出墙面会直接报错（不会悄悄少一个洞）。
+
 颜色配置（可选，F5 生效；`r,g,b` 可写 0..1 或 0..255）：
 
 ```ini
@@ -146,6 +156,14 @@ grid_color    = #3F3F52      # 地面网格
 ```
 
 完整示例见 `config_round_cutout.ini` / `config_round_slot.ini` / `config_colors.ini`，参数详解见 **TUTORIAL.md**。
+
+导入模型的导出一致性（可选）：
+
+```ini
+export_original_coords = 1   # 1=导出保留文件原始坐标；0（默认）=XZ 居中、底面贴地、多件并排
+```
+
+默认会整理坐标以便查看，因此导出结果与 CAD 原文件可能不是同一坐标系；需要原样回写时打开此开关（只影响之后加载的模型）。
 
 坐标系：板子中心为原点，X 向右、Z 向前、Y 向上。所有尺寸单位 mm，导出的 STL 无需缩放。
 
@@ -179,12 +197,12 @@ grid_color    = #3F3F52      # 地面网格
 | FBX | 7.x 二进制 + ASCII 静态网格 | — | 读 Geometry / 多边形 / UV / 顶点色 / 简单 Model 变换 / GlobalSettings 单位与上轴；不支持 6.x、骨骼动画 |
 | DAE | COLLADA 1.4/1.5 三角形 / 多边形 | — | 读 source / accessor / 节点变换 / `map_Kd` 颜色与贴图 / `<unit>` 与 `up_axis` |
 | STEP / STP | AP203/214 B-rep 实用子集 | — | PLANE / 圆柱 / 圆锥参数面 + PCURVE 曲线采样 + 带孔面三角化；B 样条曲面 / NURBS 曲面不支持 |
-| USDZ | ZIP 内的 USDA 文本层；裸 `.usda` 也可 | — | 读 Mesh points / faceVertexIndices / UV / 变换 / `metersPerUnit` 与 `upAxis`；USDC 二进制层不支持 |
+| USDZ / USDA / USD | ZIP 内的 USDA 文本层；裸 `.usda` 与文本 `.usd` 也可 | USDA / USD / USDZ | 读 Mesh points / faceVertexIndices / UV / 变换 / `metersPerUnit` 与 `upAxis`；USDC 二进制 crate 明确报错 |
 | VDB | OpenVDB 二进制 FloatGrid | — | 体素表面按立方体输出（跳过内部面）；不做 marching cubes，blosc 不支持 |
 
 `demo_model.ply/.off/.glb/.gltf` 是同一钻石模型的四份演示文件，可直接拖放或用 `python gui_capture.py gui_shots_new formats` 实拍。
 `ext_demo.fbx/.dae/.step/.usdz/.vdb` 是五种新格式的回归夹具（同一 1×1 平面或一小段体素），可用 `python gui_capture.py gui_shots_ext user_texture` + `PCB_CAPTURE_FILES` 复现实拍。
-glTF 读取是实用子集：处理 TRIANGLES / TRIANGLE_STRIP / TRIANGLE_FAN，支持 accessor sparse 覆盖、基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景选择。五种新格式中 USDZ / USDA / USD **可读写**（USDC 二进制层仍不支持），FBX / DAE / STEP / VDB 只读；能力边界见上表，不支持的子集会给出明确中文报错而不是静默丢面。VDB 导出暂未实现（需完整 OpenVDB tree/level-set 编码）。
+glTF 读取是实用子集：处理 TRIANGLES / TRIANGLE_STRIP / TRIANGLE_FAN，支持 accessor sparse 覆盖、基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景选择。扩展格式中 USDZ / USDA / USD **可读写**（USDC 二进制 crate 仍不支持），FBX / DAE / STEP / VDB 只读；能力边界见上表。STEP 中不支持的曲面（B 样条 / NURBS）会统计丢面数并在状态栏与 HUD 用黄字提示，不再静默缺块。VDB 导出暂未实现（需完整 OpenVDB tree/level-set 编码）。
 
 ## 预览
 
@@ -204,7 +222,7 @@ glTF 读取是实用子集：处理 TRIANGLES / TRIANGLE_STRIP / TRIANGLE_FAN，
 ## 回归自检与实拍
 
 ```bash
-./build/selftest.exe              # 206 项：配置、绕序、开孔、6 格式回读、5 新格式加载、颜色、切片、蒙皮、贴图、STEP 接缝、USD 导出、网格处理
+./build/selftest.exe              # 无头回归自检：配置、绕序、开孔、格式回读、USD/STEP/FBX 边界、颜色、切片、蒙皮、贴图、网格处理
 python gui_capture.py gui_shots   # 启动窗口、模拟按键/多文件拖放/另存为，逐场景截 PNG
 python gui_capture.py gui_shots_new imgui formats  # ImGui 面板开关 + 四种新格式并排加载
 python full_check.py                  # 全功能 + 资源占用检测，产出 test_reports/<时间戳>/report.md
@@ -218,13 +236,15 @@ python full_check.py --quick          # 跳过 GUI 场景，只跑自检 + 资�
 - 圆/椭圆孔是**正多边形近似**：`segments` 越大越圆滑，但不是数学意义上的圆弧曲面；孔壁为平面分段，切片软件可直接处理。
 - 轮廓按竖直线截面取外包区间，适合凸轮廓；凹多边形会被填平凹陷处。
 - 分段墙在相邻段之间仍有少量共面/内部重叠面，介意就用 Meshmixer / Netfabb 修复。
+- 外壳圈偏移做了自交检测：尖角/窄槽处会逐步减小偏移量，仍自交则退回原轮廓（宁可少一圈，也不生成刺状线）；尚未实现 Clipper 级的布尔化 offset。
 - 开孔超出墙面范围会自动裁剪；`keycap` 仍是四棱台，无圆角、无碗形顶面。
+- 网格处理里的 `fillMeshHoles` / `computeNormalsAngleWeighted` 目前只作为无头 API 存在（自检直接调用），界面上没有入口。
 - 查看器**不编辑导入的网格**：无选择、无变换、无网格修复、无测量；渲染是单方向光 Blinn-Phong，支持顶点色 / MTL `Kd` / 基础色贴图，但**不支持法线贴图、镜面反射贴图等完整 MTL 材质**。
 - 颜色按顶点存储：多模型合并时缺色的一方补白；大网格简化后颜色按三角形取均值。STL 不携带颜色。
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅。
 - **GUI 参数面板已可选提供**（按 I），改 ini + F5 仍是默认、始终可用的工作流；面板不会写回 ini。
 - glTF 读取是实用子集：只显示基础色贴图与蒙皮静止姿态，不支持法线贴图 / 骨骼动画 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）。
-- 新格式只进不出：FBX 不含骨骼 / 动画 / NURBS；DAE 不含完整材质与控制器；STEP 支持平面 / 圆柱 / 圆锥 B-rep 面与内孔（含 PCURVE 的线 / 圆 / B 样条），但不读 B 样条曲面与 NURBS 曲面；USDZ 只认 USDA 文本层；VDB 是体素立方体表面而非等值面。五者均不能作为另存为格式。
+- FBX / DAE / STEP / VDB 只进不出：FBX 不含骨骼 / 动画 / NURBS；DAE 不含完整材质与控制器；STEP 支持平面 / 圆柱 / 圆锥 B-rep 面与内孔（含 PCURVE 的线 / 圆 / B 样条），但不读 B 样条曲面与 NURBS 曲面（丢面会明确提示）；VDB 是体素立方体表面而非等值面。USD 三种扩展名（USDA / USD 文本 / USDZ）可以另存为。
 
 ## 文件结构
 
@@ -232,12 +252,12 @@ python full_check.py --quick          # 跳过 GUI 场景，只跑自检 + 资�
 main.cpp              渲染循环、轨道相机、交互与快捷键（加载/导出已拆出）
 mesh_io.h/cpp         12 种读取 / 9 种写出的统一分派、文件对话框过滤器
 mesh_formats.h        PLY / OFF / glTF / GLB 接口声明
-ext_formats.h         FBX / DAE / STEP / VDB 只读 + USDZ/USDA 读写接口声明
+ext_formats.h         FBX / DAE / STEP / VDB 只读 + USDZ/USDA/USD 读写接口声明
 ext_common.cpp        zlib 解压、ZIP 读取、轻量 XML 解析、多边形三角化
 fbx_io.cpp            FBX 7.x 二进制 / ASCII 静态网格（含 zlib 压缩数组）
 dae_io.cpp            COLLADA source / accessor / primitive / 节点变换
 step_io.cpp           STEP 实体扫描、PCURVE 曲线采样、参数曲面与带孔面三角化
-usdz_io.cpp           USDZ ZIP 解包 + USDA 文本层 Mesh 解析
+usdz_io.cpp           USDZ ZIP 解包 + USDA / 文本 USD Mesh 解析（crate 明确报错）
 vdb_io.cpp            OpenVDB 头 / grid index / leaf 体素表面提取
 ply_off_io.cpp        PLY（ASCII + 二进制）/ OFF（COFF/NOFF）读写
 gltf_io.cpp           glTF 2.0 极简 JSON 解析、GLB 容器、base64 buffer、COLOR_0
@@ -250,9 +270,10 @@ mesh.h/cpp            网格结构（含 UV/贴图）、几何图元、STL/OBJ �
 texture_io.h/cpp      图片解码（vendored stb_image）与独立贴图应用
 third_party/stb/      vendored stb_image v2.34（public domain）
 case_builder.h/cpp    配置解析、轮廓开孔、五种形状、分件生成
+connectors.h/cpp      连接器面板开口库（usb_c / hdmi / rj45 / dc5521 等）
 slicer.h/cpp          3D 切片引擎：三角-平面求交、轮廓缝合、外壳偏移、填充、G-code/SVG/DXF
 math3d.h              Vec3 / Mat4（复用自黑洞项目）
-selftest.cpp          206 项无头回归自检（纳入构建，含切片/蒙皮/贴图/新格式/STEP 接缝/USD 导出/网格处理专项）
+selftest.cpp          无头回归自检（纳入构建，含切片/蒙皮/贴图/新格式/STEP 丢面/USD 边界/网格处理专项）
 gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL，18 个场景）
 full_check.py         全功能 + 资源占用检测，产出 test_reports/<时间戳>/report.md
 demo_model.*          同一模型的 PLY / OFF / glTF / GLB 四份演示文件

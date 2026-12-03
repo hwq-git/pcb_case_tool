@@ -5,6 +5,23 @@
 
 ---
 
+## 本轮：宣称-实现对齐 + 产品化（2026-12-03）
+
+**范围**：审计发现的 4 个 P0 与切片/几何/格式健壮性问题全部修复，并补上连接器开口库、原始坐标导出与 CI。
+
+| 类别 | 改动 |
+|---|---|
+| P0 | `.usd` 可读（crate 明确报错）；`hole` 孔径逐孔生效；另存为后缀表与过滤器同源；STEP 丢面计数 + HUD 警告 |
+| 切片 | 孔环外壳向实体侧偏移（内环 5.2）；偏移自交时逐步减小并回退原轮廓 |
+| 几何 | 顶盖增加定位唇边，分件导出自动落床 |
+| 格式 | STEP 单位换算（INCH/FOOT/MIL）与装配提示；FBX 父链累加 + 环保护；新增 `ext_inch.step` / `ext_nested.fbx` 夹具 |
+| 产品化 | `connectors.h/cpp` 连接器库；`export_original_coords` 开关；`pcb_case --formats`；`tools/check_docs.py`；GitHub Actions |
+| 文档 | README / TUTORIAL / HANDOVER 的数量与能力描述统一，自检项数改为「以输出为准」 |
+
+**验证**：`build_mingw.sh` 内嵌自检全绿（0 失败，含新增 12 项专项断言）；`python tools/check_docs.py` 通过；GUI 实拍 `gui_shots_fix1/`。
+
+---
+
 ## 本轮：Release v1.0.2（2026-12-02）
 
 **范围**：把 `dev/vdb-usd-mesh-opt` 的改动（USD 导出、保边界简化/角度法线/补洞、`full_check.py`）随两个安装包一起发布。`main` 已快进合并并推送。

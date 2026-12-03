@@ -148,7 +148,7 @@ void UiPanel::draw(const CaseConfig& cfg, const std::vector<UiModelItem>& models
         ImGui::InputText("导出格式",exportExt,sizeof(exportExt));
         ImGui::SameLine();
         if (ImGui::Button("导出") && cb.exportMesh) cb.exportMesh(exportExt);
-        ImGui::TextDisabled("支持 stl / obj / ply / off / glb / gltf");
+        ImGui::TextDisabled("支持 stl / obj / ply / off / glb / gltf / usda / usd / usdz");
     }
     ImGui::End();
 }

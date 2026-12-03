@@ -88,10 +88,12 @@ std::string pickSavePath(const std::string& defaultName) {
     if(!GetSaveFileNameW(&ofn)) return "";
     std::string path=wToU8(buf);
     if(!hasExt(path)) {
-        static const char* exts[]={"stl","obj","ply","off","glb","gltf"};
+        // 后缀表来自 mesh_io 的同一张表，新增导出格式后此处自动跟随
+        std::vector<std::string> exts=saveFilterDefaultExtensions();
         int i=(int)ofn.nFilterIndex-1;
-        if (i<0||i>=6) i=0;
-        path += "."+std::string(exts[i]);
+        if (exts.empty()) exts.push_back("stl");
+        if (i<0 || i>=(int)exts.size()) i=0;
+        path += "."+exts[i];
     }
     return path;
 }

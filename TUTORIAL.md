@@ -8,7 +8,7 @@
 ## 一、快速开始
 
 ```bash
-# 首次编译（已编译过可跳过）；会自动跑一遍 178 项无头回归自检
+# 首次编译（已编译过可跳过）；会自动跑一遍无头回归自检（项数以输出为准）
 ./build_mingw.sh
 
 # 打开某个示例
@@ -22,7 +22,7 @@
 
 > **务必用 `run.sh` 启动**：脚本里设了 `GALLIUM_DRIVER=llvmpipe`。直接双击 exe 会因 Mesa 走 Vulkan 后端而黑屏。
 
-打开后：左键拖拽转视角、右键平移、滚轮缩放；**F5** 重载配置；**S** 导出 STL、**E** 导出 OBJ、**Ctrl+S** 另存为自定义文件名（共 6 种格式可选）。按 **I** 可打开 ImGui 参数面板直接改尺寸/颜色，改 ini + F5 的老办法照旧可用。
+打开后：左键拖拽转视角、右键平移、滚轮缩放；**F5** 重载配置；**S** 导出 STL、**E** 导出 OBJ、**Ctrl+S** 另存为自定义文件名（共 9 种格式可选：stl/obj/ply/off/glb/gltf/usda/usd/usdz）。按 **I** 可打开 ImGui 参数面板直接改尺寸/颜色，改 ini + F5 的老办法照旧可用。
 窗口顶部是模式/文件/面数信息条，底部是最近消息，按 **H** 显示窗口内快捷键面板——不用开控制台也能看到加载和导出结果。
 
 ---
@@ -71,7 +71,14 @@ hole = -22, -12, 3.2
 # 面: 0=前(+z) 1=后(-z) 2=左(-x) 3=右(+x)
 # u: front/back 用 x 坐标，left/right 用 z 坐标
 cutout = 0, -15, 12, 4, 7
+
+# 连接器开口库：型号, 面, u中心, 距盒底高度
+# 可用: usb_c / usb_a / micro_usb / mini_usb / hdmi / rj45 / dc5521 / db9
+connector_tol = 0.2
+connector = usb_c, 0, 0, 6.0
 ```
+
+`connector` 会按标准面板尺寸自动加 2×`connector_tol` 余量并生成圆角矩形（`dc5521` 为圆形）；型号写错或开口超出墙面会立即报错。
 
 内腔高度 = `floor + board_thickness + component_height + clearance`，改 `component_height` 就能控制盒子高矮。
 
@@ -195,7 +202,7 @@ poly_slot      = x1,z1, x2,z2, x3,z3, ...                # 至少 3 个点
 
 ### 多文件查看
 
-把多个 3D 模型一起拖进窗口（或按 **O** 多选打开），支持 STL / OBJ / PLY / OFF / glTF / GLB / FBX / DAE / STEP / STP / USDZ / VDB（后五种只读），模型会沿 X 轴并排摆放：
+把多个 3D 模型一起拖进窗口（或按 **O** 多选打开），支持 STL / OBJ / PLY / OFF / glTF / GLB / FBX / DAE / STEP / STP / USDZ / USDA / USD / VDB（FBX / DAE / STEP / VDB 只读），模型会沿 X 轴并排摆放：
 
 | 按键 | 作用 |
 |---|---|
@@ -339,7 +346,7 @@ slice_center_xy    = 1       # G-code 中把模型 XY 中心移到 (0,0)
 **Q：PLY / OFF / glTF / GLB 都能读些什么？**
 PLY 支持 ASCII 与 binary_little_endian；OFF 支持 OFF/COFF/NOFF；glTF 2.0 支持 `.gltf`（内嵌 base64 或同目录 `.bin`）与 `.glb`，读取 POSITION/NORMAL/COLOR_0、TEXCOORD_0、索引、节点变换与 CPU 蒙皮静止姿态；导出侧六种格式全支持。查看时显示 glTF 基础色贴图（外部图片 / data URI / GLB 内嵌）、OBJ+MTL `map_Kd`；也可把图片和模型一起选中/拖入，图片作为显式贴图。法线贴图、骨骼动画、多场景与 PLY 贴图导出不支持。PLY 导出为 ASCII。`demo_model.*` 是同一模型的四份演示文件，`test_texture.obj/.mtl/.png` 是贴图演示。
 
-新增只读格式（FBX / DAE / STEP / USDZ / VDB）直接用 **O** 或拖放打开即可，和旧格式一样参与并排、切换、简化显示与切片；**不能作为另存为 / 导出目标**。能力边界：FBX 仅 7.x 静态网格（无动画）；DAE 读几何、节点变换与 `<unit>/<up_axis>`；STEP 支持平面 / 圆柱 / 圆锥 B-rep 面与内孔（B 样条曲面仍不支持）；USDZ 需含 USDA 文本层；VDB 输出体素立方体表面。项目根目录的 `ext_demo.*` 是这五种格式的现成测试文件。
+扩展格式直接用 **O** 或拖放打开即可，和旧格式一样参与并排、切换、简化显示与切片；其中 FBX / DAE / STEP / VDB **只读**，USD（.usda / 文本 .usd / .usdz）可另存为。能力边界：FBX 仅 7.x 静态网格（无动画）；DAE 读几何、节点变换与 `<unit>/<up_axis>`；STEP 支持平面 / 圆柱 / 圆锥 B-rep 面与内孔（B 样条曲面仍不支持）；USDZ 需含 USDA 文本层；VDB 输出体素立方体表面。项目根目录的 `ext_demo.*` 是这五种格式的现成测试文件。
 
 **Q：按 L 后状态栏显示「切片 n/N 层」，但看不到轮廓线？**
 首次切片默认落在中间层，轮廓是贴着模型表面的细线（当前层橙色 / 相邻层蓝色），转个视角看模型侧面腰部更容易发现。按 `,` / `.` 翻层能看到轮廓上下移动。若确实没有，检查底部消息栏有没有「切片层轮廓预览: 开」——没有的话再按一次 L。

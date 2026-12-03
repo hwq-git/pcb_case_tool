@@ -246,6 +246,113 @@ int main() {
         ok(r2 && obj.triCount()==m.triCount(), name+" OBJ 导出回读面数一致");
     }
 
+    // hole = x, z, 孔径 的第三个参数必须真正决定柱内孔，而不是永远用全局 post_hole_r
+    {
+        CaseConfig cfg;
+        cfg.shape="box"; cfg.boardW=40; cfg.boardD=30; cfg.boardT=1.6f;
+        cfg.componentH=10; cfg.clearance=1; cfg.wall=2; cfg.floor=2; cfg.lidEnabled=false;
+        cfg.postsEnabled=true; cfg.postR=3; cfg.postHoleR=1; cfg.segments=32;
+        MountHole h; h.x=10; h.z=5; h.d=3.2f; cfg.holes.push_back(h);
+
+        Mesh base,lid; buildCaseParts(cfg,base,lid);
+        const float top=cfg.floor+cfg.boardT+2.0f;
+        float rMin=1e9f, rMax=-1e9f;
+        for (size_t i=0;i<base.pos.size();++i) {
+            const Vec3& p=base.pos[i];
+            if (std::fabs(p.y-top)>0.02f) continue;
+            float dx=p.x-h.x, dz=p.z-h.z;
+            float r=std::sqrt(dx*dx+dz*dz);
+            if (r>cfg.postR*1.2f) continue;   // 排除同高度的墙体顶点
+            if (r<rMin) rMin=r;
+            if (r>rMax) rMax=r;
+        }
+        ok(std::fabs(rMin-1.6f)<0.06f && std::fabs(rMax-3.0f)<0.06f,
+           "hole 的孔径参数生效（柱内半径 1.6，不是全局 post_hole_r 的 1.0）");
+
+        // 同一位置换成 d=0.5，内孔必须跟着变小 —— 证明参数被逐孔读取
+        cfg.holes[0].d=0.5f;
+        Mesh base2,lid2; buildCaseParts(cfg,base2,lid2);
+        float rMin2=1e9f;
+        for (size_t i=0;i<base2.pos.size();++i) {
+            const Vec3& p=base2.pos[i];
+            if (std::fabs(p.y-top)>0.02f) continue;
+            float dx=p.x-h.x, dz=p.z-h.z;
+            float r=std::sqrt(dx*dx+dz*dz);
+            if (r>cfg.postR*1.2f) continue;
+            if (r<rMin2) rMin2=r;
+        }
+        ok(std::fabs(rMin2-0.25f)<0.06f, "不同 hole 孔径生成不同内孔（逐孔生效）");
+
+        // d<=0 的程序化路径回退到全局 post_hole_r
+        cfg.holes[0].d=0.0f;
+        Mesh base3,lid3; buildCaseParts(cfg,base3,lid3);
+        float rMin3=1e9f;
+        for (size_t i=0;i<base3.pos.size();++i) {
+            const Vec3& p=base3.pos[i];
+            if (std::fabs(p.y-top)>0.02f) continue;
+            float dx=p.x-h.x, dz=p.z-h.z;
+            float r=std::sqrt(dx*dx+dz*dz);
+            if (r>cfg.postR*1.2f) continue;
+            if (r<rMin3) rMin3=r;
+        }
+        ok(std::fabs(rMin3-cfg.postHoleR)<0.06f, "孔径缺省时回退全局 post_hole_r");
+    }
+
+    // 连接器开口库：型号 -> 标准尺寸 + 装配余量
+    {
+        const char* cp="selftest_connector.ini";
+        std::ofstream cf=saveMeshFile(cp,std::ios::out);
+        cf << "board_w = 50\nboard_d = 30\nboard_t = 1.6\ncomponent_height = 10\n"
+           << "clearance = 0.8\nwall = 2\nfloor = 2\nconnector_tol = 0.2\n"
+           << "connector = usb_c, front, 0, 6.0\n";
+        cf.close();
+        CaseConfig cfg; std::string ce;
+        bool okConn=loadConfig(cp,cfg,&ce);
+        ok(okConn && cfg.wallOpenings.size()==1, "connector 语法解析为 1 个墙面开口");
+        if (okConn && cfg.wallOpenings.size()==1) {
+            float umin=1e9f,umax=-1e9f,vmin=1e9f,vmax=-1e9f;
+            const Profile& p=cfg.wallOpenings[0].profile;
+            for (size_t i=0;i<p.pts.size();++i) {
+                umin=std::min(umin,p.pts[i].first);  umax=std::max(umax,p.pts[i].first);
+                vmin=std::min(vmin,p.pts[i].second); vmax=std::max(vmax,p.pts[i].second);
+            }
+            ok(std::fabs((umax-umin)-9.4f)<0.06f && std::fabs((vmax-vmin)-3.7f)<0.06f,
+               "usb_c 开口为 9.0×3.3 + 2×0.2 余量");
+        } else if (!ce.empty()) std::printf("    connector 错误: %s\n",ce.c_str());
+        removeFile(cp);
+
+        // 未知型号与越界都必须报错，不能悄悄生成一个洞
+        std::ofstream bf=saveMeshFile(cp,std::ios::out);
+        bf << "board_w = 50\nboard_d = 30\nconnector = usb_z, front, 0, 6\n";
+        bf.close();
+        CaseConfig bad; std::string be;
+        ok(!loadConfig(cp,bad,&be) && be.find("未知连接器")!=std::string::npos,
+           "未知连接器型号被拒绝并列出可用型号");
+        removeFile(cp);
+
+        std::ofstream of=saveMeshFile(cp,std::ios::out);
+        of << "board_w = 50\nboard_d = 30\nconnector = usb_c, front, 40, 6\n";
+        of.close();
+        CaseConfig over; std::string oe;
+        ok(!loadConfig(cp,over,&oe) && oe.find("超出墙面")!=std::string::npos,
+           "连接器开口越界被拒绝");
+        removeFile(cp);
+    }
+
+    // 顶盖：盖板 + 伸入内腔的定位唇边，避免组装后水平滑动
+    {
+        CaseConfig cfg;
+        cfg.shape="box"; cfg.boardW=40; cfg.boardD=30; cfg.boardT=1.6f;
+        cfg.componentH=10; cfg.clearance=1; cfg.wall=2; cfg.floor=2;
+        cfg.lidEnabled=true; cfg.lid=2; cfg.postsEnabled=true; cfg.postR=3; cfg.postHoleR=1;
+        Mesh base,lid; buildCaseParts(cfg,base,lid);
+        const float yWallTop=cfg.floor+cfg.boardT+cfg.componentH+cfg.clearance;
+        Vec3 lo,hi; meshBounds(lid,lo,hi);
+        ok(std::fabs(hi.y-(yWallTop+cfg.lid))<0.02f && std::fabs(lo.y-(yWallTop-1.2f))<0.02f,
+           "顶盖带 1.2mm 定位唇边（底面低于盖板）");
+        ok(lid.triCount()>=60, "顶盖 = 盖板 + 4 段唇边（不是一整块平板）");
+    }
+
     std::printf("\n[2] 轮廓开孔（圆/椭圆/异形）几何有效性\n");
     {
         std::string err;
@@ -519,8 +626,17 @@ int main() {
         Mesh bad;
         ok(!loadMeshAuto("selftest_unknown.7z",bad,&badErr)
            && badErr.find("不支持的格式")!=std::string::npos, "未知扩展名导入被正确拒绝");
-        ok(supportedLoadExtensions().size()==12 && supportedSaveExtensions().size()==9,
-           "统一入口声明 12 种读取 / 9 种写出格式（USD 可读写，FBX/DAE/STEP/VDB 只读）");
+        ok(supportedLoadExtensions().size()==14 && supportedSaveExtensions().size()==9,
+           "统一入口声明 14 个读取扩展名 / 9 个写出扩展名（USD 三种扩展名可读写，FBX/DAE/STEP/VDB 只读）");
+        // 另存为对话框的后缀补全表必须与过滤器同序同数，否则选 USD 会回落成 .stl
+        std::vector<std::string> defExts=saveFilterDefaultExtensions();
+        std::string sf=saveFilterText();
+        int nulCount=0;
+        for (size_t i=0;i<sf.size();++i) if (sf[i]=='\0') ++nulCount;
+        int filterCount=(nulCount-1)/2;
+        ok(defExts.size()==8 && (int)defExts.size()==filterCount
+           && defExts[6]=="usda" && defExts[7]=="usdz",
+           "另存为过滤器与默认后缀表同源（8 项，末两项 USDA/USDZ）");
     }
     // ---- USD 导出：USDA 文本层 + USDZ（Store ZIP / 64 字节对齐）往返 ----
     {
@@ -674,6 +790,19 @@ int main() {
         ok(small.exportMesh().triCount()==bigTris, "简化模型的导出网格保持原始面数");
         small.clear();
         ok(small.empty() && small.displayMesh().triCount()==0, "ModelManager clear 恢复空状态");
+
+        // 保留原始坐标：不居中、不贴地、不并排，导出才能和 CAD 原文件对上
+        Mesh ref; std::string re;
+        ok(loadOBJ("test_model.obj",ref,&re), "读取原始 OBJ 作为坐标基准");
+        Vec3 rlo,rhi; meshBounds(ref,rlo,rhi);
+        ModelManager keep;
+        keep.setPreserveOriginalCoords(true);
+        std::vector<std::string> kp; kp.push_back("test_model.obj");
+        keep.openFiles(kp);
+        Vec3 klo,khi; meshBounds(keep.exportMesh(),klo,khi);
+        ok(std::fabs(klo.x-rlo.x)<1e-3f && std::fabs(klo.y-rlo.y)<1e-3f
+           && std::fabs(khi.x-rhi.x)<1e-3f && std::fabs(khi.y-rhi.y)<1e-3f,
+           "preserveOriginalCoords 保留原始包围盒（不居中/不贴地）");
     }
 
     const char* extra[]={"selftest_fmt.ply","selftest_fmt.off","selftest_fmt.glb",
@@ -725,6 +854,15 @@ int main() {
                 if (std::sqrt(mx*mx+mz*mz)<4.5f) ++inHole;
             }
             ok(inHole==0, "even-odd 填充不会进入中心孔");
+            // 孔环的壳必须向实体侧（外）偏移：外 9.8 / 内 5.2，而不是双双内缩成 4.8
+            if (L.shells.size()>=2) {
+                const Vec3& a=L.shells[0].pts[0];
+                const Vec3& b=L.shells[1].pts[0];
+                float ra=std::sqrt(a.x*a.x+a.z*a.z), rb=std::sqrt(b.x*b.x+b.z*b.z);
+                float rMax=std::max(ra,rb), rMin=std::min(ra,rb);
+                ok(std::fabs(rMax-9.8f)<0.12f && std::fabs(rMin-5.2f)<0.12f,
+                   "孔壁壳向实体侧偏移（内环 5.2，不是 4.8）");
+            }
         }
     }
     {
@@ -901,7 +1039,7 @@ int main() {
     // ---- 新增只读格式：FBX / DAE / STEP / USDZ / VDB ----
     {
         std::vector<std::string> loadExts=supportedLoadExtensions();
-        const char* required[]={"fbx","dae","step","stp","usdz","vdb"};
+        const char* required[]={"fbx","dae","step","stp","usdz","usda","usd","vdb"};
         bool allListed=true;
         for (size_t i=0;i<sizeof(required)/sizeof(required[0]);++i)
             if (std::find(loadExts.begin(),loadExts.end(),required[i])==loadExts.end()) allListed=false;
@@ -926,6 +1064,64 @@ int main() {
            "DAE 的 TEXCOORD 通道逐顶点保留");
         Mesh badVdb; std::string be;
         ok(!loadMeshAuto("test_model.obj.badvdb",badVdb,&be), "未知扩展名仍被拒绝");
+    }
+
+    // ---- STEP 丢面必须报出，而不是静默缺块 ----
+    {
+        const char* p="selftest_step_bspline.step";
+        std::ofstream f(saveMeshFile(p,std::ios::binary));
+        f << "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+          << "#1=B_SPLINE_SURFACE_WITH_KNOTS('',3,3,((0.,0.,0.),(1.,0.,0.),(0.,1.,0.),(1.,1.,0.)),"
+             ".UNSPECIFIED.,.F.,.F.,.F.,(4,4),(4,4),(0.,0.,0.,0.),(0.,0.,0.,0.),.UNSPECIFIED.);\n"
+          << "#2=ADVANCED_FACE('',(#3),#1,.T.);\n"
+          << "#3=FACE_OUTER_BOUND('',#4,.T.);\n"
+          << "ENDSEC;\nEND-ISO-10303-21;\n";
+        f.close();
+        Mesh sm; std::string se;
+        bool sok=loadMeshAuto(p,sm,&se);
+        ok(!sok && lastLoadWarning().find("未导入")!=std::string::npos
+           && lastLoadWarning().find("曲面不支持 1")!=std::string::npos,
+           "B 样条曲面 STEP 明确报告丢面而不是静默成功");
+        removeFile(p);
+
+        Mesh nut2; std::string ne2;
+        loadMeshAuto("step_brep_m3.step",nut2,&ne2);
+        ok(lastLoadWarning().empty(), "完整 STEP 不产生丢面警告（无误报）");
+
+        // 英制 STEP：同样的几何按 25.4 换算，否则整体缩小 25.4 倍
+        Mesh inch; std::string ie;
+        bool okInch=loadMeshAuto("ext_inch.step",inch,&ie);
+        if (okInch) {
+            Vec3 ilo,ihi; meshBounds(inch,ilo,ihi);
+            ok(std::fabs(ihi.x-80.645f)<0.4f, "英制 STEP（INCH）按 25.4 换算到 mm");
+        } else ok(false, "英制 STEP 加载失败: "+ie);
+
+        // 装配体目前只合并坐标，必须给出警告而不是假装正确
+        const char* ap="selftest_step_assembly.step";
+        std::ofstream af(saveMeshFile(ap,std::ios::binary));
+        af << "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
+           << "#1=(REPRESENTATION_RELATIONSHIP('','',#2,#3)"
+              "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#4)SHAPE_REPRESENTATION_RELATIONSHIP());\n"
+           << "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
+           << "#3=CARTESIAN_POINT('',(1.,0.,0.));\n"
+           << "#4=ITEM_DEFINED_TRANSFORMATION('','',#2,#3);\n"
+           << "ENDSEC;\nEND-ISO-10303-21;\n";
+        af.close();
+        Mesh asmMesh; std::string ae;
+        bool okAsm=loadMeshAuto(ap,asmMesh,&ae);
+        ok(!okAsm && lastLoadWarning().find("装配体")!=std::string::npos,
+           "装配 STEP 明确提示相对位置未应用");
+        removeFile(ap);
+
+        // FBX 父链：只取直接父级会得到 x=5，正确应为 10+5
+        Mesh nest; std::string nfe;
+        bool okNest=loadMeshAuto("ext_nested.fbx",nest,&nfe);
+        if (okNest) {
+            Vec3 nlo,nhi; meshBounds(nest,nlo,nhi);
+            std::printf("    嵌套 FBX 包围盒 (%.3f,%.3f,%.3f)..(%.3f,%.3f,%.3f) 面数=%zu\n", nlo.x,nlo.y,nlo.z,nhi.x,nhi.y,nhi.z,nest.triCount());
+            ok(std::fabs(nlo.x-15.0f)<0.05f && std::fabs(nhi.x-16.0f)<0.05f,
+               "FBX 父链变换累加（父 +10、子 +5 得到 x=15）");
+        } else ok(false, "嵌套 FBX 加载失败: "+nfe);
     }
 
     // ---- B-rep STEP：圆锥倒角 / 圆柱孔 / 带内环的平面，曲线不再退化成端点直线 ----
@@ -1079,6 +1275,31 @@ int main() {
                "USD metersPerUnit 与 Z-up->Y-up 生效");
         } else if (!ue.empty()) std::printf("    USD 错误: %s\n",ue.c_str());
         removeFile(usdPath);
+
+        // .usd 扩展名同样要走文本层解析（此前 loadMeshAuto 没有 usd 分支）
+        const char* usdExtPath="selftest_usd_text.usd";
+        std::ofstream uf2(saveMeshFile(usdExtPath,std::ios::binary));
+        uf2 << "#usda 1.0\n(\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\n"
+            << "def Mesh \"Quad\" {\n"
+            << "    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)]\n"
+            << "    int[] faceVertexIndices = [0, 1, 2, 0, 2, 3]\n}\n";
+        uf2.close();
+        Mesh um2; std::string ue2;
+        bool okUsdExt=loadMeshAuto(usdExtPath,um2,&ue2);
+        ok(okUsdExt && um2.triCount()==2, "文本 .usd 通过 loadMeshAuto 正常加载");
+        removeFile(usdExtPath);
+
+        // 二进制 crate 不能假装解析成功，必须给出可理解的原因
+        const char* cratePath="selftest_usd_crate.usd";
+        std::ofstream cf(saveMeshFile(cratePath,std::ios::binary));
+        cf.write("PXR-USDC", 8);
+        for (int i=0;i<64;++i) cf.put((char)(i*7));
+        cf.close();
+        Mesh cm; std::string ce;
+        bool okCrate=loadMeshAuto(cratePath,cm,&ce);
+        ok(!okCrate && ce.find("crate")!=std::string::npos,
+           "二进制 crate .usd 被拒绝且报错含 crate");
+        removeFile(cratePath);
     }
 
     std::printf("\n===== 结果: %d 通过 / %d 失败 =====\n", gPass, gFail);

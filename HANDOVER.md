@@ -22,7 +22,7 @@
 
 ## 2. 当前功能快照（均已实测）
 
-- **3D 查看**：STL / OBJ / PLY / OFF / glTF 2.0 / GLB / USDZ / USDA / USD 读写；FBX 7.x / DAE / STEP(STP) / VDB 只读，共 **12 种读取、9 种导出**。
+- **3D 查看**：STL / OBJ / PLY / OFF / glTF 2.0 / GLB / USDZ / USDA / USD 读写（.usd 限文本层）；FBX 7.x / DAE / STEP(STP) / VDB 只读，共 **12 种读取、9 种导出**。
 - **glTF/GLB**：`byteStride` / `normalized` / `sparse` accessor，`TRIANGLES` / `TRIANGLE_STRIP` / `TRIANGLE_FAN`，基础色贴图，CPU 蒙皮静止姿态（不播动画）。
 - **STEP B-rep**：AP203/214 实用子集——PLANE / 圆柱 / 圆锥参数面、PCURVE（LINE/CIRCLE/B 样条）、带孔端面三角化、圆柱孔壁按面网格生成；B 样条曲面 / NURBS 曲面仍不支持。
 - **FBX / DAE / USD 元数据**：读取 FBX `GlobalSettings.UnitScaleFactor` / `UpAxis`、DAE `<unit meter>` / `<up_axis>`、USD `metersPerUnit` / `upAxis`，统一施加缩放与 Z/X-up→Y-up 转换；无元数据的旧文件保持原行为。
@@ -101,7 +101,7 @@ python full_check.py                   # 全功能 + 资源占用检测，产出
 - 查看器**UI 不编辑导入网格**：无选择、无变换、无测量；`fillMeshHoles` / `computeNormalsAngleWeighted` 是无头 API，未做 UI 按钮且补洞默认不调用。
 - 渲染为单方向光 Blinn-Phong；**不支持法线贴图 / 粗糙度 / 自发光 / 完整 MTL**。
 - glTF 骨骼只还原静止姿态，不播动画；不读多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）。
-- STEP 不读 B 样条曲面 / NURBS 曲面；FBX 不支持 6.x / 骨骼动画 / NURBS；USDZ 读取只认 USDA 文本层（写出已支持 Store ZIP 合规包）；VDB 是体素立方体表面而非等值面，导出未实现（需完整 OpenVDB tree/level-set 编码，见 PROJECT_STATUS 3.21）；FBX/DAE/STEP/VDB 仍只读。
+- STEP 不读 B 样条曲面 / NURBS 曲面；FBX 不支持 6.x / 骨骼动画 / NURBS；USDZ 读取只认 USDA 文本层（.usd 仅支持文本层，二进制 crate 明确报错；写出支持 Store ZIP 合规包）；VDB 是体素立方体表面而非等值面，导出未实现（需完整 OpenVDB tree/level-set 编码，见 PROJECT_STATUS 3.21）；FBX/DAE/STEP/VDB 仍只读。
 - HUD 依赖 `gdi32`，文件对话框依赖 `comdlg32`；ImGui 中文字体依赖 simhei.ttf。
 - `MAX_TRIS` 是 `ModelManager` 构造参数（默认 40000），不再硬编码在 `main.cpp`。
 - **切片是实用子集**：轮廓缝合依赖截面线段端点精确重合，自相交/非流形网格会得到错误轮廓；无回抽 / 多材料 / 支撑 / 速度分层 / 桥接；填充为单向光栅。G-code 是几何骨架，生产前请在专业切片软件核对。

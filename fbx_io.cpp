@@ -664,6 +664,9 @@ static Mat4 modelTransform(const FbxNode& model, bool& ok) {
         }
     }
     if (!ok) return identity;
+    if (std::getenv("FBX_DEBUG"))
+        std::fprintf(stderr, "FBX_DEBUG model %lld t=(%.3f,%.3f,%.3f) r=(%.3f,%.3f,%.3f) s=(%.3f,%.3f,%.3f)\n",
+                     (long long)propInt(&model.props[0]), t.x,t.y,t.z, r.x,r.y,r.z, s.x,s.y,s.z);
     return Mat4::translate(t.x, t.y, t.z) * eulerXYZ(r) * Mat4::scale(s.x, s.y, s.z);
 }
 
@@ -871,11 +874,34 @@ bool loadFBX(const std::string& path, Mesh& out, std::string* err) {
         for (std::multimap<int64_t, int64_t>::iterator it = parents.begin();
              it != parents.end(); ++it)
             if (it->second == gid) candidates.push_back(it->first); // 兼容反序写法
-        for (size_t k = 0; k < candidates.size(); ++k) {
-            if (modelById.find(candidates[k]) != modelById.end()) {
-                xf = modelTransform(*modelById[candidates[k]], hasXf);
-                break;
+        // 找到拥有该几何的 Model，再沿父链累乘 Lcl：world = Lcl(root) * ... * Lcl(owner)
+        int64_t owner = 0;
+        for (size_t k = 0; k < candidates.size(); ++k)
+            if (modelById.find(candidates[k]) != modelById.end()) { owner = candidates[k]; break; }
+        if (owner) {
+            std::vector<int64_t> chain;
+            int64_t cur = owner;
+            for (int depth = 0; cur != 0 && depth < 32; ++depth) {
+                if (modelById.find(cur) == modelById.end()) break;
+                if (std::find(chain.begin(), chain.end(), cur) != chain.end()) break;  // 环保护
+                chain.push_back(cur);
+                // 只沿「子 -> 父」方向前进；反序兼容留给 candidates，否则父子会互相回指成环
+                int64_t next = 0;
+                for (std::multimap<int64_t, int64_t>::iterator it = parents.find(cur);
+                     it != parents.end() && it->first == cur; ++it)
+                    if (modelById.find(it->second) != modelById.end()) { next = it->second; break; }
+                cur = next;
             }
+            Mat4 acc;
+            for (int i = (int)chain.size() - 1; i >= 0; --i) {
+                bool okLayer = false;
+                Mat4 m = modelTransform(*modelById[chain[i]], okLayer);
+                if (okLayer) { acc = acc * m; hasXf = true; }
+            }
+            xf = acc;
+            if (std::getenv("FBX_DEBUG"))
+                std::fprintf(stderr, "FBX_DEBUG geom %lld owner=%lld chain=%zu m12=%.3f m0=%.3f\n",
+                             (long long)gid, (long long)owner, chain.size(), acc.m[12], acc.m[0]);
         }
 
         Mesh tmp;

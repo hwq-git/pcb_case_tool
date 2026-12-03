@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSYS2 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-glfw
+            mingw-w64-ucrt-x86_64-glew
+            mingw-w64-ucrt-x86_64-zlib
+
+      - name: Configure (ImGui 开启)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPCB_ENABLE_IMGUI=ON
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Headless selftest
+        run: ./build/selftest.exe
+
+      - name: Configure (ImGui 关闭，验证降级路径)
+        run: cmake -S . -B build_noimgui -G Ninja -DCMAKE_BUILD_TYPE=Release -DPCB_ENABLE_IMGUI=OFF
+
+      - name: Build (no ImGui)
+        run: cmake --build build_noimgui
+
+      - name: Selftest (no ImGui)
+        run: ./build_noimgui/selftest.exe
+
+      - name: Docs consistency
+        shell: pwsh
+        run: python tools/check_docs.py --exe build/pcb_case.exe
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            build/*.log
+            gui_capture.log
+          if-no-files-found: ignore

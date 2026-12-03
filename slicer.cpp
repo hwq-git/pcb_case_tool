@@ -159,7 +159,48 @@ static float signedAreaXZ(const std::vector<Vec3>& p) {
     }
     return a * 0.5f;
 }
-static SlicePath offsetPath(const SlicePath& src, float inset) {
+// 单个闭合环的点包含测试（XZ 平面，射线法），用于判断环的嵌套深度
+static bool pointInPath(const SlicePath& p, float x, float z) {
+    const size_t n = p.pts.size();
+    if (n < 3) return false;
+    bool inside = false;
+    for (size_t i = 0, j = n - 1; i < n; j = i++) {
+        const float xi = p.pts[i].x, zi = p.pts[i].z;
+        const float xj = p.pts[j].x, zj = p.pts[j].z;
+        if (((zi > z) != (zj > z)) && (x < (xj - xi) * (z - zi) / (zj - zi) + xi))
+            inside = !inside;
+    }
+    return inside;
+}
+
+// 线段相交（不含共享端点），用于检测偏移后的自交
+static bool segCross(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& d) {
+    const double rx = b.x - a.x, rz = b.z - a.z;
+    const double sx = d.x - c.x, sz = d.z - c.z;
+    const double den = rx * sz - rz * sx;
+    if (std::fabs(den) < 1e-12) return false;
+    const double qx = c.x - a.x, qz = c.z - a.z;
+    const double t = (qx * sz - qz * sx) / den;
+    const double u = (qx * rz - qz * rx) / den;
+    return t > 1e-6 && t < 1.0 - 1e-6 && u > 1e-6 && u < 1.0 - 1e-6;
+}
+
+static bool pathSelfIntersects(const SlicePath& p) {
+    const size_t n = p.pts.size();
+    if (n < 4) return false;
+    const size_t segs = p.closed ? n : n - 1;
+    for (size_t i = 0; i < segs; ++i) {
+        for (size_t j = i + 1; j < segs; ++j) {
+            // 相邻边共享端点，跳过
+            if (j == i + 1 || (p.closed && i == 0 && j == segs - 1)) continue;
+            if (segCross(p.pts[i], p.pts[(i + 1) % n], p.pts[j], p.pts[(j + 1) % n]))
+                return true;
+        }
+    }
+    return false;
+}
+
+static SlicePath offsetPathRaw(const SlicePath& src, float inset, bool isHole) {
     SlicePath out;
     out.closed = src.closed;
     const size_t n = src.pts.size();
@@ -181,9 +222,23 @@ static SlicePath offsetPath(const SlicePath& src, float inset) {
         // 尖角处限制步长，避免偏移线飞出模型；退化边则不限制，防止整点不偏移
         const float edgeLimit = std::min(length(cur - prev), length(next - cur)) * 0.4f;
         if (edgeLimit > 1e-5f) d = std::min(d, edgeLimit);
+        // bis 指向该环自身内部；孔环的材料在自身外部，所以方向取反
+        if (isHole) bis = bis * -1.0f;
         out.pts.push_back(cur + bis * d);
     }
     return out;
+}
+
+// 偏移后若自交（尖角/窄槽/薄壁常见），逐步减小偏移量；仍失败则退回原轮廓，
+// 宁可少一圈外壳，也不生成刺状自交线。
+static SlicePath offsetPath(const SlicePath& src, float inset, bool isHole=false) {
+    float d = inset;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        SlicePath r = offsetPathRaw(src, d, isHole);
+        if (!pathSelfIntersects(r)) return r;
+        d *= 0.5f;
+    }
+    return src;
 }
 
 // ---------------- 旋转扫描线填充 ----------------
@@ -334,10 +389,17 @@ bool sliceMesh(const Mesh& mesh, const SliceConfig& cfg, SliceResult& out, std::
     const float sparseSpacing = cfg.lineWidth / std::max(0.02f, cfg.infillDensity);
     for (size_t i = 0; i < out.layers.size(); ++i) {
         SliceLayer& layer = out.layers[i];
-        // 外壳圈：逐圈向内偏移。实心层不需要 shell 内的空腔，仍生成供 G-code 走轮廓。
+        // 外壳圈：逐圈向内偏移。孔环（嵌套深度为奇数）需向实体侧、即向外偏移。
         for (int k = 0; k < cfg.shellCount; ++k) {
             for (size_t j = 0; j < layer.outlines.size(); ++j) {
-                SlicePath sp = offsetPath(layer.outlines[j], (k + 0.5f) * cfg.lineWidth);
+                int depth = 0;
+                const Vec3& rep = layer.outlines[j].pts[0];
+                for (size_t o = 0; o < layer.outlines.size(); ++o) {
+                    if (o == j) continue;
+                    if (pointInPath(layer.outlines[o], rep.x, rep.z)) ++depth;
+                }
+                SlicePath sp = offsetPath(layer.outlines[j], (k + 0.5f) * cfg.lineWidth,
+                                          (depth % 2) == 1);
                 sp.closed = layer.outlines[j].closed;
                 layer.shells.push_back(sp);
             }

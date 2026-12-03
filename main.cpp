@@ -6,11 +6,11 @@
 // 操作:
 //   左键拖拽 旋转 / 右键拖拽 平移 / 滚轮 缩放
 //   F5       重载配置并重建外壳（回到建模模式）
-//   O        打开 STL/OBJ/PLY/OFF/glTF/GLB/FBX/DAE/STEP/USDZ/VDB 与贴图图片（可多选）；也可拖放多个文件到窗口
+//   O        打开 STL/OBJ/PLY/OFF/glTF/GLB/FBX/DAE/STEP/USD/VDB 与贴图图片（可多选）；也可拖放多个文件到窗口
 //   [ ]      多文件查看时切换上一个 / 下一个；A 显示全部
 //   S / E    快速导出 STL / OBJ（查看模式导出未简化的导入模型）
 //   Shift+S / Shift+E  分件导出底盒 + 顶盖
-//   Ctrl+S   另存为：自选文件名与 STL/OBJ/PLY/OFF/glTF/GLB 格式
+//   Ctrl+S   另存为：自选文件名与 9 种导出格式（stl/obj/ply/off/glb/gltf/usda/usd/usdz）
 //   L        3D 切片层轮廓预览；F6 重新切片；, / . 上/下一层
 //   P        导出切片 G-code；Shift+P SVG 叠层；Ctrl+Shift+P DXF 叠层
 //   I        ImGui 参数面板（可选编译；含切片参数；ini + 快捷键始终保留）
@@ -357,6 +357,7 @@ static void rebuildCase() {
     if (!loadConfig(gConfigPath,gCfg,&err)) {
         setStatus("配置错误: "+err,MsgKind::Err); return;
     }
+    gModels.setPreserveOriginalCoords(gCfg.exportOriginalCoords);
     rebuildMeshes();
     gUi.syncFrom(gCfg);
 }
@@ -381,6 +382,8 @@ static void openModelFiles(const std::vector<std::string>& paths) {
     OpenReport report=gModels.openFiles(paths);
     for (size_t i=0;i<report.errors.size();++i)
         setStatus(report.errors[i],MsgKind::Err);
+    for (size_t i=0;i<report.warnings.size();++i)
+        setStatus(report.warnings[i],MsgKind::Warn);
     if (report.loaded==0) { setStatus("没有成功加载任何模型",MsgKind::Err); return; }
     refreshUserView(true);
     std::string msg="已加载 "+std::to_string(report.loaded)+" 个文件，"
@@ -434,10 +437,14 @@ static void exportParts(const std::string& ext) {
     bool okBase=saveMeshAuto("case_bottom."+ext,base,&err);
     if (!okBase) { setStatus("底盒导出失败: "+err,MsgKind::Err); return; }
     if (lid.triCount()>0) {
+        // 顶盖在装配坐标里悬在墙体顶部，打印前需要落到热床（minY -> 0）
+        Vec3 lo,hi; meshBounds(lid,lo,hi);
+        if (lo.y > 0.001f) lid.translate(Vec3(0.0f,-lo.y,0.0f));
         bool okLid=saveMeshAuto("case_lid."+ext,lid,&err);
         if (!okLid) { setStatus("顶盖导出失败: "+err,MsgKind::Err); return; }
         setStatus("分件导出完成: case_bottom."+ext+" ("+std::to_string(base.triCount())
-                  +" 三角形) + case_lid."+ext+" ("+std::to_string(lid.triCount())+" 三角形)",MsgKind::Ok);
+                  +" 三角形) + case_lid."+ext+" ("+std::to_string(lid.triCount())
+                  +" 三角形，已落到打印床)",MsgKind::Ok);
     } else {
         setStatus("已导出 case_bottom."+ext+" ("+std::to_string(base.triCount())
                   +" 三角形)；当前配置未启用顶盖",MsgKind::Ok);
@@ -560,12 +567,12 @@ static void help() {
         "\n===== PCB Case Tool =====\n"
         " 左键拖拽 旋转 / 右键拖拽 平移 / 滚轮 缩放\n"
         " F5       重载配置并重建外壳\n"
-        " O        打开 STL/OBJ/PLY/OFF/glTF/GLB/FBX/DAE/STEP/USDZ/VDB 与贴图图片（可多选）\n"
+        " O        打开 STL/OBJ/PLY/OFF/glTF/GLB/FBX/DAE/STEP/USD/VDB 与贴图图片（可多选）\n"
         " 拖放     打开一个或多个 3D 模型（可搭配图片作贴图）\n"
         " [ ]      切换上一个/下一个模型    A 显示全部\n"
         " S / E    快速导出 STL / OBJ\n"
         " Shift+S / Shift+E  分件导出底盒+顶盖\n"
-        " Ctrl+S   另存为（可选 6 种格式）\n"
+        " Ctrl+S   另存为（可选 9 种格式：stl/obj/ply/off/glb/gltf/usda/usd/usdz）\n"
         " L        切片层轮廓预览（橙色当前层 / 蓝色相邻层）；F6 重新切片\n"
         " , / .    切片上一层 / 下一层\n"
         " P        导出切片 G-code；Shift+P 导出 SVG 叠层；Ctrl+Shift+P 导出 DXF\n"
@@ -644,6 +651,20 @@ int main(int argc, char** argv) {
 #endif
     std::printf("PCB Case Tool 启动中...\n");
     help();
+
+    // 供文档校验脚本使用：打印真实支持的扩展名，避免 README 与代码漂移
+    if (argc>1 && std::string(argv[1])=="--formats") {
+        std::vector<std::string> le=supportedLoadExtensions();
+        std::vector<std::string> se=supportedSaveExtensions();
+        std::printf("LOAD_COUNT=%d\n", (int)le.size());
+        std::printf("LOAD=");
+        for (size_t i=0;i<le.size();++i) std::printf("%s%s", i?",":"", le[i].c_str());
+        std::printf("\nSAVE_COUNT=%d\n", (int)se.size());
+        std::printf("SAVE=");
+        for (size_t i=0;i<se.size();++i) std::printf("%s%s", i?",":"", se[i].c_str());
+        std::printf("\nSAVE_FILTER_COUNT=%d\n", (int)saveFilterDefaultExtensions().size());
+        return 0;
+    }
 
     if (!glfwInit()) { std::fprintf(stderr,"GLFW 初始化失败\n"); return 1; }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,3);

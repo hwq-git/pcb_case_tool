@@ -58,10 +58,14 @@ OpenReport ModelManager::openFiles(const std::vector<std::string>& paths) {
             continue;
         }
         if (m.hasColors()) ++report.colored;
+        {
+            std::string warn=lastLoadWarning();
+            if (!warn.empty()) report.warnings.push_back(baseName(path)+": "+warn);
+        }
         size_t orig=m.triCount();
         Vec3 lo,hi; meshBounds(m,lo,hi);
         Vec3 c((lo.x+hi.x)*0.5f,(lo.y+hi.y)*0.5f,(lo.z+hi.z)*0.5f);
-        m.translate(Vec3(-c.x,-lo.y,-c.z));   // XZ 居中，底面贴 y=0
+        if (!mPreserveCoords) m.translate(Vec3(-c.x,-lo.y,-c.z));   // XZ 居中，底面贴 y=0
         float w=hi.x-lo.x;
 
         LoadedModel lm;
@@ -83,7 +87,7 @@ OpenReport ModelManager::openFiles(const std::vector<std::string>& paths) {
     }
 
     // 多文件沿 X 并排：display 与 full 施加相同位移，导出位置与显示一致
-    if (loaded.size()>1) {
+    if (loaded.size()>1 && !mPreserveCoords) {
         float maxW=0,totalW=0;
         for (size_t i=0;i<loaded.size();++i) {
             maxW=std::max(maxW,loaded[i].halfW*2.0f);

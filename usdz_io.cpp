@@ -1,6 +1,6 @@
-// USDZ / USDA 只读加载：USDZ 是 ZIP 容器，从中取出 USDA 文本层解析。
-// 覆盖静态 Mesh 的 points / normals / primvars:st / faceVertex* 以及 xformOp
-// 层级变换；USDC 二进制 crate 明确报错，不做假成功。
+// USDZ / USDA / USD 只读加载：USDZ 是 ZIP 容器，从中取出 USDA 文本层解析；
+// .usda 与文本 .usd 直接读入。覆盖静态 Mesh 的 points / normals / primvars:st /
+// faceVertex* 以及 xformOp 层级变换；USDC 二进制 crate 明确报错，不做假成功。
 #include "ext_formats.h"
 #include "ext_common.h"
 
@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
@@ -746,6 +747,13 @@ bool loadUSDZ(const std::string& path, Mesh& out, std::string* err) {
         bytes.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     } else {
         if (err) *err = "不支持的格式: ." + ext + "（loadUSDZ 仅支持 USDZ / USDA / USD）";
+        return false;
+    }
+
+    // 二进制 crate 层（魔数 "PXR-USDC"）无法按文本解析，先给出明确原因，
+    // 避免用户把解析失败误当成文件损坏。
+    if (bytes.size() >= 8 && std::memcmp(&bytes[0], "PXR-USDC", 8) == 0) {
+        if (err) *err = ".usd 为 USD 二进制 crate 格式，暂不支持；请另存为 .usda 文本层或打包成 .usdz";
         return false;
     }
 

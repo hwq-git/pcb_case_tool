@@ -5,7 +5,7 @@
 
 struct MountHole {
     float x, z;   // 板子局部坐标（相对板中心），单位 mm
-    float d;      // 孔径
+    float d;      // 孔径（直径，mm）；<=0 时回退全局 post_hole_r
 };
 
 struct Cutout {
@@ -31,6 +31,14 @@ struct Profile {
 struct WallOpening {
     int face;
     Profile profile;
+};
+
+// 连接器开口：按型号表生成标准尺寸（见 connectors.h）
+struct ConnectorSpec {
+    std::string name;
+    int face;    // 0=front(+z) 1=back(-z) 2=left(-x) 3=right(+x)
+    float u;     // 沿墙面水平中心
+    float v;     // 开口中心距盒底高度
 };
 
 struct CaseConfig {
@@ -61,6 +69,9 @@ struct CaseConfig {
     // 列表
     std::vector<MountHole> holes;
     std::vector<Cutout> cutouts;
+    std::vector<ConnectorSpec> connectors;   // connector = 型号, 面, u, v
+    float connectorTol = 0.2f;               // 连接器开口单边装配余量
+    bool exportOriginalCoords = false;       // 导出导入模型时保留原始坐标（不居中/贴地/并排）
 
     // ---- 形状参数（仅对应 shape 时使用）----
     float radius = 15.0f;   // sphere

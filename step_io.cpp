@@ -13,6 +13,44 @@
 #include <string>
 #include <vector>
 
+// 最近一次 STEP 加载的「部分成功」警告（未支持曲面 / 环解析失败导致的丢面）。
+// 空字符串表示没有丢面。由 mesh_io 的 loadMeshAuto 转交 HUD 显示。
+static std::string gStepWarning;
+std::string stepLoadWarning() { return gStepWarning; }
+
+// 解析 STEP 的长度单位，返回换算到 mm 的系数。
+// 只认 LENGTH_UNIT 语义的 SI_UNIT(x,.METRE.) 与 CONVERSION_BASED_UNIT('INCH'...)。
+static double stepUnitToMM(const std::string& text) {
+    std::string up = text;
+    for (size_t i = 0; i < up.size(); ++i) up[i] = (char)std::toupper((unsigned char)up[i]);
+
+    // SI_UNIT 前缀 -> mm
+    size_t p = 0;
+    while ((p = up.find("SI_UNIT(", p)) != std::string::npos) {
+        size_t e = up.find(')', p);
+        if (e == std::string::npos) break;
+        std::string body = up.substr(p + 8, e - p - 8);
+        if (body.find(".METRE.") != std::string::npos) {
+            std::string prefix = body.substr(0, body.find(','));
+            if (prefix.find("MILLI") != std::string::npos) return 1.0;
+            if (prefix.find("CENTI") != std::string::npos) return 10.0;
+            if (prefix.find("DECI")  != std::string::npos) return 100.0;
+            if (prefix.find("MICRO") != std::string::npos) return 0.001;
+            if (prefix.find("KILO")  != std::string::npos) return 1000000.0;
+            return 1000.0;          // 裸 metre
+        }
+        p = e;
+    }
+
+    // 英制：CONVERSION_BASED_UNIT('INCH', #...) / 'FOOT' / 'MIL'
+    if (up.find("CONVERSION_BASED_UNIT('INCH'")  != std::string::npos ||
+        up.find("CONVERSION_BASED_UNIT(\"INCH\"") != std::string::npos) return 25.4;
+    if (up.find("CONVERSION_BASED_UNIT('FOOT'")  != std::string::npos ||
+        up.find("CONVERSION_BASED_UNIT(\"FOOT\"") != std::string::npos) return 304.8;
+    if (up.find("CONVERSION_BASED_UNIT('MIL'")   != std::string::npos) return 0.0254;
+    return 1.0;   // 无单位声明：沿用 mm（与旧夹具一致）
+}
+
 // ISO 10303-21 (STEP) 只读加载器。
 //
 // 支持 AP203/AP214 常见的 B-rep 子集：
@@ -1130,6 +1168,10 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
     }
 
     EntityMap em = scanEntities(text);
+    gStepWarning.clear();
+    int skippedSurface = 0;   // 曲面类型不支持（B 样条 / NURBS 等）
+    int skippedBound   = 0;   // 面没有可解析的边界
+    int skippedLoop    = 0;   // 边界环在参数域解析失败
     if (std::getenv("STEP_DEBUG")) {
         int nFace = 0, nPlane = 0;
         for (EntityMap::const_iterator e = em.begin(); e != em.end(); ++e) {
@@ -1160,6 +1202,7 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
         int surfaceId = parseRef(fa[2]);
         ParamSurface surf;
         if (!buildSurface(em, surfaceId, surf)) {
+            ++skippedSurface;
             if (std::getenv("STEP_DEBUG"))
                 std::fprintf(stderr, "STEP_DEBUG face %d: surface %d 无法解析 (%s)\n",
                              faceId, surfaceId,
@@ -1168,7 +1211,7 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
         }
 
         std::vector<int> bounds;
-        if (!parseRefList(fa[1], bounds) || bounds.empty()) continue;
+        if (!parseRefList(fa[1], bounds) || bounds.empty()) { ++skippedBound; continue; }
 
         // 旧夹具可能给出与顶点不一致的 PLANE 法线；这类 POLY_LOOP 直接按三维三角化。
         bool allPoly = true;
@@ -1229,6 +1272,7 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
             } else loops.push_back(loop);
         }
         if (loops.empty()) {
+            ++skippedLoop;
             if (std::getenv("STEP_DEBUG"))
                 std::fprintf(stderr, "STEP_DEBUG face %d: 无可用环 (bounds=%d)\n",
                              faceId, (int)bounds.size());
@@ -1371,6 +1415,38 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
             std::fprintf(stderr, "STEP_DEBUG face %d surface=%d loops=%d tri=%d vol=%.4f flag=%s\n",
                          faceId, surfaceId, (int)loops.size(), (int)(tri.size()/3), faceVol, fa[3].c_str());
         if (added) ++faceCount;
+    }
+
+    // 单位换算：英制 STEP 若不换算会整体差 25.4 倍
+    const double unitScale = stepUnitToMM(text);
+    if (std::fabs(unitScale - 1.0) > 1e-9) {
+        for (size_t i = 0; i < mesh.pos.size(); ++i) mesh.pos[i] = mesh.pos[i] * (float)unitScale;
+    }
+
+    // 装配体：目前按各零件自身坐标合并，不叠加 ITEM_DEFINED_TRANSFORMATION，
+    // 必须明确告知，避免用户以为零件位置正确。
+    int nTransforms = 0;
+    for (EntityMap::const_iterator it = em.begin(); it != em.end(); ++it) {
+        if (it->second.name == "ITEM_DEFINED_TRANSFORMATION") ++nTransforms;
+        else if (it->second.name == "__COMPLEX__" &&
+                 it->second.args.find("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION") != std::string::npos)
+            ++nTransforms;
+    }
+    if (nTransforms > 0) {
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+                      "STEP 为装配体（%d 处装配变换），当前按各零件原始坐标合并，相对位置未应用", nTransforms);
+        gStepWarning = gStepWarning.empty() ? std::string(buf) : (gStepWarning + "；" + buf);
+    }
+
+    // 部分成功不能再静默：明确告诉用户丢了多少面、为什么丢
+    const int skippedTotal = skippedSurface + skippedBound + skippedLoop;
+    if (skippedTotal > 0) {
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+                      "STEP 有 %d 个面未导入（曲面不支持 %d / 无边界 %d / 环解析失败 %d），模型不完整",
+                      skippedTotal, skippedSurface, skippedBound, skippedLoop);
+        gStepWarning = buf;
     }
 
     if (mesh.pos.empty()) {

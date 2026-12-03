@@ -7,6 +7,8 @@
 bool loadFBX (const std::string& path, Mesh& out, std::string* err);
 bool loadDAE (const std::string& path, Mesh& out, std::string* err);
 bool loadSTEP(const std::string& path, Mesh& out, std::string* err);
+// 最近一次 loadSTEP 的丢面警告（未支持曲面 / 环解析失败），空串表示完整导入
+std::string stepLoadWarning();
 bool loadUSDZ(const std::string& path, Mesh& out, std::string* err);
 bool loadVDB (const std::string& path, Mesh& out, std::string* err);
 bool saveUSDA(const std::string& path, const Mesh& m, std::string* err);

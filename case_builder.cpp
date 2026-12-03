@@ -1,4 +1,5 @@
 #include "case_builder.h"
+#include "connectors.h"
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -218,6 +219,50 @@ bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
             }
             pushWallOpening(cfg, (int)nums[0], makePolyProfile(nums,1));
         }
+        // ---- 连接器库：connector = usb_c, front, 0, 4.0 ----
+        else if (key=="connector") {
+            std::vector<std::string> parts;
+            size_t start=0;
+            while (start<=val.size()) {
+                size_t comma=val.find(',',start);
+                std::string seg=trim(val.substr(start, comma==std::string::npos?std::string::npos:comma-start));
+                parts.push_back(seg);
+                if (comma==std::string::npos) break;
+                start=comma+1;
+            }
+            if (parts.size()!=4) {
+                if(err) *err="配置第"+std::to_string(lineNo)+"行 connector 需要 型号, 面, u, v（可用型号: "+connectorList()+"）";
+                return false;
+            }
+            ConnectorSpec sp; sp.name=parts[0];
+            float w=0,h=0;
+            if (!connectorSize(sp.name,w,h)) {
+                if(err) *err="配置第"+std::to_string(lineNo)+"行未知连接器 \""+sp.name+"\"（可用: "+connectorList()+"）";
+                return false;
+            }
+            std::string f=parts[1];
+            if      (f=="front"||f=="+z"||f=="0") sp.face=0;
+            else if (f=="back" ||f=="-z"||f=="1") sp.face=1;
+            else if (f=="left" ||f=="-x"||f=="2") sp.face=2;
+            else if (f=="right"||f=="+x"||f=="3") sp.face=3;
+            else {
+                if(err) *err="配置第"+std::to_string(lineNo)+"行 connector 面必须是 front/back/left/right";
+                return false;
+            }
+            float uv[2]={0,0};
+            for (int k=0;k<2;++k) {
+                char* endp=0;
+                uv[k]=std::strtof(parts[2+k].c_str(),&endp);
+                if (endp==parts[2+k].c_str() || *endp!='\0') {
+                    if(err) *err="配置第"+std::to_string(lineNo)+"行 connector 的 u/v 必须是数字";
+                    return false;
+                }
+            }
+            sp.u=uv[0]; sp.v=uv[1];
+            cfg.connectors.push_back(sp);
+        }
+        else if (key=="connector_tol") { parseFloatList(val,nums,1); cfg.connectorTol=nums[0]; }
+        else if (key=="export_original_coords") { parseFloatList(val,nums,1); cfg.exportOriginalCoords=nums[0]>0.5f; }
     }
     // 参数合理性钳制
     cfg.boardW=std::max(1.0f,cfg.boardW); cfg.boardD=std::max(1.0f,cfg.boardD);
@@ -227,6 +272,24 @@ bool loadConfig(const std::string& path, CaseConfig& cfg, std::string* err) {
     cfg.segments=std::max(6,std::min(96,cfg.segments));
     cfg.plateW=std::max(1.0f,cfg.plateW); cfg.plateD=std::max(1.0f,cfg.plateD);
     cfg.plateT=std::max(0.2f,cfg.plateT);
+
+    // 连接器在尺寸钳制之后展开，这样 tol 与板/墙尺寸都已确定
+    for (size_t i=0;i<cfg.connectors.size();++i) {
+        const ConnectorSpec& sp=cfg.connectors[i];
+        float w=0,h=0;
+        if (!connectorSize(sp.name,w,h)) continue;   // 解析阶段已拦过
+        const float halfW=(sp.face<=1 ? cfg.boardW*0.5f : cfg.boardD*0.5f)+cfg.clearance+cfg.wall;
+        const float yTop=cfg.floor+cfg.boardT+cfg.componentH+cfg.clearance;
+        const float ehw=w*0.5f+cfg.connectorTol, ehh=h*0.5f+cfg.connectorTol;
+        if (std::fabs(sp.u)+ehw > halfW+1e-3f ||
+            sp.v-ehh < cfg.floor-1e-3f || sp.v+ehh > yTop+1e-3f) {
+            if (err) *err="连接器 \""+sp.name+"\" 的开口超出墙面范围（可用半宽 "
+                          +std::to_string(halfW)+" mm，可用高度 "
+                          +std::to_string(cfg.floor)+".."+std::to_string(yTop)+" mm）";
+            return false;
+        }
+        pushWallOpening(cfg, sp.face, connectorProfile(sp.name, sp.u, sp.v, cfg.connectorTol));
+    }
     return true;
 }
 
@@ -412,15 +475,37 @@ void buildCaseParts(const CaseConfig& cfg, Mesh& base, Mesh& lid) {
     // 安装柱（属于底盒）
     if (cfg.postsEnabled) {
         float rOut=std::max(cfg.postR, 0.5f);
-        float rIn=std::max(0.0f, std::min(cfg.postHoleR, rOut*0.8f));
         for (const MountHole& h : cfg.holes) {
+            // 每孔自己的孔径优先（hole = x, z, 孔径）；未填则回退全局 post_hole_r
+            float wantD = (h.d > 0.01f) ? h.d : (cfg.postHoleR * 2.0f);
+            float rIn   = std::max(0.0f, std::min(wantD * 0.5f, rOut*0.8f));
             if (rIn>0.05f) base.addTube(h.x,h.z,rOut,rIn,yFloorTop,yFloorTop+cfg.boardT+2.0f,16);
             else          base.addCylinder(h.x,h.z,rOut,yFloorTop,yFloorTop+cfg.boardT+2.0f,16);
         }
     }
 
     // 顶盖单独成件（方便打印后组装）
-    if (cfg.lidEnabled) lid.addBox(Vec3(-ow,yWallTop,-od), Vec3(ow,yWallTop+cfg.lid,od));
+    if (cfg.lidEnabled) {
+        lid.addBox(Vec3(-ow,yWallTop,-od), Vec3(ow,yWallTop+cfg.lid,od));
+
+        // 定位唇边：顶盖下方伸入内腔的一圈薄壁，防止盖子在水平方向自由滑动。
+        // 高度受柱顶余量限制，避免压到安装柱或元件。
+        const float lipT = 0.8f;      // 唇边厚度
+        const float lipClear = 0.15f; // 与内腔壁的装配间隙
+        const float postTop = yFloorTop + cfg.boardT + 2.0f;
+        const float headroom = yWallTop - postTop;
+        const float lipH = std::min(1.2f, std::max(0.0f, headroom - 0.2f));
+        if (lipH > 0.3f) {
+            const float x0 = -hw + lipClear, x1 = hw - lipClear;
+            const float z0 = -hd + lipClear, z1 = hd - lipClear;
+            const float yb = yWallTop - lipH;
+            // 前后两条占满宽度，左右两条夹在中间，四段互不重叠
+            lid.addBox(Vec3(x0,yb,z1-lipT), Vec3(x1,yWallTop,z1));
+            lid.addBox(Vec3(x0,yb,z0),      Vec3(x1,yWallTop,z0+lipT));
+            lid.addBox(Vec3(x0,yb,z0+lipT), Vec3(x0+lipT,yWallTop,z1-lipT));
+            lid.addBox(Vec3(x1-lipT,yb,z0+lipT), Vec3(x1,yWallTop,z1-lipT));
+        }
+    }
 }
 
 void buildCase(const CaseConfig& cfg, Mesh& out) {
