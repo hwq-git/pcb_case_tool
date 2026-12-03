@@ -444,6 +444,39 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 
 **新增错误分流**：0 个 `ADVANCED_FACE` → 「STEP 里没有几何面：只有装配结构…」；有面但全失败 → 报数量与支持列表。这两种以前都是同一句模糊提示。
 
+### 3.26 B 样条曲面补全（2026-12-03，244 项自检）
+
+**背景**：3.25 用真实文件回灌后，`um_1159.step` 仍缺面、`sw_wobble.step` 仍缺 13 面，缺口**全部是 `B_SPLINE_SURFACE`**。这是 STEP 里最后一块整类缺口，也是 SolidWorks 导出圆角、加强肋、管件时最常用的曲面类型，不补等于判了真实工业文件死刑。
+
+**先纠正一个假象**：3.25 记录的 `um_1159.step`「430 面未导入」是因为当时只下到约 7MB（HTTP 截断），不是解析能力问题。完整 9.79MB 文件的真实缺口只有 **12 个 B 样条面**（254 张肋面里的末端窄条）。教训：**样本残缺会伪装成解析缺陷**，下完先核对字节数。
+
+| 类别 | 改动 |
+|---|---|
+| 数据模型 | `ParamSurface` 新增 `kind==5`（B 样条）：`degU/degV/nU/nV/cp/w/knotU/knotV/u0/u1/v0/v1/uClosed/vClosed`，外加 `mutable lastUV`（反投影结果按面缓存，下一个求值点当种子） |
+| 两种写法 | ① SolidWorks **简单实体** `B_SPLINE_SURFACE_WITH_KNOTS('', dU, dV, cps, …, uM, vM, uK, vK, …)` 13 参；② AP214 **复杂实体** `( BOUNDED_SURFACE() B_SPLINE_SURFACE(dU,dV,cps,…) B_SPLINE_SURFACE_WITH_KNOTS(uM,vM,uK,vK,…) RATIONAL_B_SPLINE_SURFACE(w) )`——度数与控制点在前者、节点在那 5 参形式、权重在后者，用 `subEntityArgs` 分别取出再拼 |
+| 解析 | `parseNestedRefRows` / `parseNestedDoubleRows` 兼容 `((#1,#2),(#3,#4))` 嵌套与平铺两种写法；`assembleBSplineSurface` 做维数校验（`cu = knotU.size()-degU-1`）、控制网 3 种形状（正常 / 转置 / 平铺）、权重同向对齐、节点区间取 `u0=knotU[degU]` / `u1=knotU[cu]` |
+| NURBS 求值 | 严格照 NURBS Book **A2.2**（`basisFuns`，局部数组 `Nloc/left/right`，最后搬到 `span-p+j`）与 **A2.3**（`basisDerivs`，降阶基函数差分求导）；有理形式 `S = ΣΣ N_iN_j w_ij P_ij / ΣΣ N_iN_j w_ij`，导数走商法则。`bu==0 && bv==0` 的支集外控制点直接跳过 |
+| 反投影 | 阻尼高斯-牛顿（`lambda = 1e-9*(aa+bb)+1e-18`）+ **回溯线搜索**（步长折半直到残差下降）+ 粗网格换种子（2 轮）。**不能硬夹边界**：夹了会把解卡在角点 `uv=(1,0)`，残差 285mm 永远不降 |
+| 秩 1 退化检测 | `um_1159` 末端肋面是 0.5mm 宽 × 285mm 长的窄带，u/v 方向近乎平行，Jacobian 秩 1 → 反投影有无穷多解，密集网格最近距离 0.044mm 但参数解不唯一。判据：uv 环映回三维的面积 `areaUV` 与真实边界面积 `areaXYZ` 比值不在 **[0.75, 1.5]** 即判退化 |
+| 三维兜底 | 退化面放弃参数域，走 `resolveLoopXYZEdges`（复用 `CurveCache` 保证与相邻面顶点点对点重合）→ Newell 法求平面法线 → 投影最佳拟合平面 → 耳切 → 索引版 `bridgeHolesIdx` 接内环 |
+| 客观判据 | 加 `--info` 的**有符号体积** `INFO_VOLUME`（散度定理 `vol += dot(p0, cross(p1,p2))/6`）。曾试过开口边统计，连已知完好的螺母都是 1797~1024 且随容差乱跳（T 型接缝干扰），无判别力，已删 |
+| 夹具 | 新增 `step_bspline.step`：同一块 10×10 方片写成两个面——`#31` 简单实体、`#63` 复杂实体（带 `RATIONAL_B_SPLINE_SURFACE` 权重），沿 +X 平移 20。CI 拿不到真实文件也能覆盖两条解析路径 |
+| 诊断开关 | `STEP_DEBUG`（打印）、`STEP_NO_BSPLINE`（A/B 对比时禁用 B 样条，用来量化“到底补回了多少”） |
+
+**实测对比**（`--info`）：
+
+| 文件 | 补全前 | 补全后 |
+|---|---|---|
+| `um_1159.step` | 255624 三角形 / 12 面未导入 | **256290** 三角形 / **零警告** / 42.3×214.8×**320**mm / 体积 **95864.6**mm³ |
+| `sw_wobble.step` | 19907 三角形 / 13 面未导入 | **20418** 三角形 / **零警告** / 203.20×305.94×198.95mm |
+| `step_brep_m3.step`（回归） | 2623 三角形 / 47.40mm³ | 不变 |
+
+**A/B 量化**：`STEP_NO_BSPLINE=1` 下 `um_1159` 体积 90484.22 → 95864.60（**+5380mm³**，正好约等于 12 条 0.5×285mm 肋）；`wobble` 仅 +365（毫米级圆角片）。数字对得上说明补的是真几何，不是「三角形变多了」。
+
+**GUI 实拍**（人工）：`gui_shots_bspline/shot_step_front.png` —— 细长管件 + 端部块体连续闭合，无破洞、无外翻尖刺；`gui_shots_bspline/shot_wobble.png` 为同轮重拍的装配体。**25 万面必须给 `PCB_CAPTURE_WAIT=120`**：GUI 还要跑显示简化（256290→17559），8 秒和 35 秒都只能拍到空白窗口。
+
+**自检**：235 → **244**（`step_bspline.step` 4 条 + `um_1159` 5 条；后者缺文件时「[跳过]」）。
+
 ### 4.1 提过的待办（本轮结清 6/7，详见 3.6）
 
 | 项 | 状态 | 备注 |
@@ -466,7 +499,8 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 - 渲染是单方向光 Blinn-Phong：**支持顶点色 / MTL `Kd` / PLY uchar 颜色 / COFF / glTF `COLOR_0` / 基础色贴图（glTF 与 OBJ MTL）；不支持法线贴图 / 完整 MTL 材质**；STL 无颜色信息
 - glTF 读取只处理三角形列表（mode=4）；**骨骼只还原静止姿态，不播动画、不做逐帧变形**；贴图只显示基础色，不读法线/粗糙度/自发光贴图 / 多场景；PLY 导出为 ASCII（载入支持 ASCII 与 binary_little_endian）
 - 简化阈值默认 40000，现为 `ModelManager` 构造参数（`main.cpp` 传入），不再硬编码在 `main.cpp`；简化结果**仅用于显示**。
-- 五种新格式中 **USDZ / USDA / USD 已可读写**（USDC 仍明确报错），FBX / DAE / STEP / VDB 只读：FBX 限 7.x 静态网格，DAE 限常见几何与简单材质，STEP 支持 PLANE / CYLINDRICAL_SURFACE / CONICAL_SURFACE / SPHERICAL_SURFACE / TOROIDAL_SURFACE + 内孔，边曲线优先 PCURVE、缺失时采三维曲线，装配应用 `ITEM_DEFINED_TRANSFORMATION`（见 3.24 / 3.25），B_SPLINE_SURFACE / NURBS 仍跳过，VDB 输出体素立方体表面（不做等值面、blosc 不支持）。导出格式为 STL / OBJ / PLY / OFF / GLB / glTF / USDA / USD / USDZ；VDB 导出暂未实现，原因见 3.21。
+- 五种新格式中 **USDZ / USDA / USD 已可读写**（USDC 仍明确报错），FBX / DAE / STEP / VDB 只读：FBX 限 7.x 静态网格，DAE 限常见几何与简单材质，STEP 支持 PLANE / CYLINDRICAL_SURFACE / CONICAL_SURFACE / SPHERICAL_SURFACE / TOROIDAL_SURFACE / **B_SPLINE_SURFACE（含 NURBS 权重，简单实体与 AP214 复杂实体两种写法）** + 内孔，边曲线优先 PCURVE、缺失时采三维曲线，装配应用 `ITEM_DEFINED_TRANSFORMATION`（见 3.24 / 3.25 / 3.26），`BEZIER_SURFACE` 仍跳过，VDB 输出体素立方体表面（不做等值面、blosc 不支持）。导出格式为 STL / OBJ / PLY / OFF / GLB / glTF / USDA / USD / USDZ；VDB 导出暂未实现，原因见 3.21。
+- **B 样条退化面走三维兜底，不做参数域细分**：秩 1 窄带（`um_1159` 的 0.5mm 肋）没法反投影，直接按边界与最佳拟合平面耳切，所以这些面是平的、不随真实曲面起伏。视觉上无感（本来就近乎平），但如果将来要出高精度 STL 做公差分析，需要补一层按曲率/弦高细分的参数域网格。
 - HUD 依赖 Windows GDI（`gdi32`）与 comdlg32（`file_dialog.cpp` 有非 Windows 的空实现，但GL 主程序本就只跑 Windows）
 - 软件渲染，百万三角形级仍会慢；PCB 场景（几百到几千面）流畅
 - **切片是实用子集而非完整切片器**：轮廓缝合依赖截面线段端点精确重合，自相交/非流形网格会得到错误轮廓；偏移用角平分线法，尖角会限幅。无回抽 / 多材料 / 支撑 / 桥接；填充为单向光栅，层间不交替角度。G-code 是可打印的几何骨架，生产前建议在专业切片软件里核对参数。SVG/DXF 是尽力实现，失败只报错不影响 G-code。
@@ -526,6 +560,12 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 | 变换能匹配但 `faces=0` | SW 把面放在单独的 `ADVANCED_BREP_SHAPE_REPRESENTATION`，装配图连的是空 `SHAPE_REPRESENTATION`；`SHAPE_REPRESENTATION_RELATIONSHIP` 还有无变换的简单实体形式 | 沿别名图传播变换；`repRelationship()` 支持简单实体 |
 | 实例半径对、角度错 | rep 顺序反转分支多做一次 `rigidInverse`，算成 `P2·P1⁻¹` | 删除二次取逆；用 Python 独立比对 4 种公式，`P1·P2⁻¹` 10/10 相等 |
 | GUI 截图仍是旧文案 | `gui_capture.py` 跑根目录旧 exe，`build/` 才是新版 | 先 `cp build/pcb_case.exe ./pcb_case.exe` 再实拍 |
+| B 样条面求值处处失败、`\|dS/du\| = 0` | `basisFuns` 把局部基函数索引当全局用（`N[span-r] = …`），基函数之和 ≠ 1 | 照 NURBS Book A2.2 用 `Nloc/left/right` 局部数组，循环结束再统一搬到 `span-p+j` |
+| 反投影残差恒为 285mm / 6mm，迭代不收敛 | 对 uv 做硬夹边界，解被钉在角点 `uv=(1,0)`；窄带条件数又差 | 阻尼高斯-牛顿 + 回溯线搜索 + 粗网格换种子，**不夹边界** |
+| 窄带面反投影稳定停在 5~6mm | 曲面本身秩 1 退化（u 宽 0.5mm 且与 v 平行），反投影无穷多解 | Python 独立实现确认后加退化检测（uv 面积 / 三维面积 ∈ [0.75,1.5]），退化面走三维兜底 |
+| `um_1159.step` 报 430 面未导入 | 样本只下到 7MB（HTTP 截断），不是解析器问题 | 核对字节数与 `min_size`；完整文件真实缺口只有 12 面 |
+| 开口边统计对网格质量毫无判别力 | T 型接缝（相邻面独立三角化）天然产生大量重复边，完好的螺母也是 1797 | 弃用，改**有符号体积**（散度定理），面错位或翻转会立刻把数字打离谱 |
+| 25 万面 GUI 截图全白 | llvmpipe 首帧远慢于无头路径，GUI 还要跑显示简化 256290→17559 | `PCB_CAPTURE_WAIT=120`；8 秒、35 秒都只能拍到空窗 |
 
 **排查思路上最有价值的两条**：
 1. 路径编码问题用**对照实验**定位：同一文件 UTF-8 中文路径失败 / 复制到英文路径成功 → 与解析器无关。
@@ -577,7 +617,7 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 - **GUI 实拍**：`python gui_capture.py gui_shots`（ctypes 枚举窗口 → GDI `BitBlt`/`GetDIBits` → 纯 Python zlib 写 PNG，无 PIL），脚本会模拟按键、`WM_DROPFILES` 多文件拖放、另存为对话框。启动 exe 时要用**项目根目录的绝对路径**（DLL 都在那里）并设 `GALLIUM_DRIVER=llvmpipe`。
 - **拖放模拟**：`PostMessageW(WM_DROPFILES=0x0233)` + `GlobalAlloc/GlobalLock`；ctypes 必须显式设 `restype/argtypes` 为 `c_void_p`，否则 64 位句柄被截断。
 - **射线验证开孔**：Möller–Trumbore 求交，检查孔中心处厚度区间内无面、非开孔区有面（比肉眼看截图可靠）。
-- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 235 项）；也可单独跑 `./build/selftest.exe`。其中 5 项依赖真实 SolidWorks 样本，未下载时打印「[跳过]」不失败（`python tools/fetch_real_samples.py`）。
+- **编译后一键回归**：`./build_mingw.sh` 会自动跑 `selftest.exe`（现 244 项）；也可单独跑 `./build/selftest.exe`。其中 5 项依赖真实 SolidWorks 样本，未下载时打印「[跳过]」不失败（`python tools/fetch_real_samples.py`）。
 - **真实 CAD 文件回灌**：自写夹具和解析器出自同一套理解，测不出共同误解。拿真实导出器产出回灌（`./pcb_case.exe --info x.step` 看三角形/包围盒/丢面数），再用 Python 独立实现候选公式与文件真值逐个比对——本轮就是靠这个把「装配方向」从「看着对」变成「10/10 数值相等」。
 - **全功能 + 资源检测**：`python full_check.py`（或 `--quick` 跳过 GUI）跑自检、18 个 GUI 场景与三类负载采样，报告落在 `test_reports/<时间戳>/report.md`；资源数据来自 Psapi/kernel32，不依赖 psutil。
 - **蒙皮可见性验证**：合成带骨骼 glTF 断言关节矩阵生效且不重复施加节点变换；真实角色用 GUI 实拍确认（只看 HUD 面数不够 —— 顶点在绑定空间时面数照样正确）。
@@ -590,8 +630,8 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 
 ## 8. 下一个会话的建议起点
 
-1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、九种格式写出、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图、OBJ UV 修复、STEP B-rep 曲面导入、USD 导出与网格处理、STEP 装配变换（真实 SW 文件核对）均已落地；**235 项自检**与 GUI 实拍同步完成，CI 在 GitHub Actions 上双绿。
-2. 若继续完善，按性价比排序：**B 样条曲面**（`sw_wobble.step` 仅剩 13 面 / `um_1159.step` 268 面卡在这里，是当前唯一「系统性缺块」）、`um_1159.step` 的 162 个环解析失败、切片填充优化（层间交替角度 / 回抽 / 搭接）、凹轮廓（even-odd 多区间，不引入 CSG）、glTF 法线/粗糙度贴图与动画姿势。
+1. 颜色渲染、可选 ImGui 面板、main.cpp 分层、九种格式写出、3D 打印切片、glTF/GLB 蒙皮静止姿态、基础色贴图、OBJ UV 修复、STEP B-rep 曲面导入、USD 导出与网格处理、STEP 装配变换（真实 SW 文件核对）、**B 样条曲面（两种写法 + NURBS 权重 + 退化面三维兜底）**均已落地；**244 项自检**与 GUI 实拍同步完成，CI 在 GitHub Actions 上双绿。
+2. 若继续完善，按性价比排序：**B 样条参数域自适应网格**（现在退化面走三维兜底、是平的，按曲率/弦高细分才能出高精度 STL）、切片填充优化（层间交替角度 / 回抽 / 搭接）、凹轮廓（even-odd 多区间，不引入 CSG）、`BEZIER_SURFACE`、glTF 法线/粗糙度贴图与动画姿势。
 3. **补更多导出器样本**：目前只有 SW 2019/2025 与 EUCLID 1998，FreeCAD / CATIA / NX / Creo / Inventor 全无样本，`P1·P2⁻¹` 的方向假设在其它写出器上仍未验证。扩充 `tools/fetch_real_samples.py` 是最高性价比的下一步。
 4. ImGui 面板目前只改内存参数、不写回 ini；如需固化参数，可做「导出当前参数为新 ini」按钮。
 5. 降级构建 `-DPCB_ENABLE_IMGUI=OFF` 已重跑自检并全绿（切片、蒙皮、贴图、STEP 解析与 USD 导出都不依赖 ImGui，已实测）。
@@ -610,7 +650,8 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 | `ext_formats.h` / `ext_common.cpp` | 五种新格式接口（USD 可读写）、zlib 解压 / ZIP 读写 / CRC32 / XML / 三角化公共底座 |
 | `fbx_io.cpp` / `dae_io.cpp` / `step_io.cpp` / `usdz_io.cpp` / `vdb_io.cpp` | FBX / COLLADA / STEP / OpenVDB 只读解析；USDZ-USDA 读写 |
 | `ext_demo.fbx/.dae/.step/.usdz/.vdb` | 五种新格式的回归夹具（前四种为同一 1×1 平面，VDB 为 4 体素） |
-| `step_brep_m3.step` / `gui_shots_step/shot_user_texture.png` | M3 六角螺母 B-rep 回归夹具 / 修复后 GUI 实拍（完整外形 + 孔壁） |
+| `step_brep_m3.step` / `step_bspline.step` | STEP 回归夹具：M3 六角螺母（PLANE + CYLINDRICAL）/ 同一方片的两种 B 样条写法 |
+| `gui_shots_step/` / `gui_shots_bspline/` | GUI 实拍：孔壁修复前后 / B 样条补全后的管件与装配体 |
 | `texture_io.h/cpp` / `third_party/stb/` | 图片解码（vendored stb_image）、基础色贴图应用；`test_texture.obj/.mtl/.png` 为测试资源 |
 | `model_manager.h/cpp` | 模型列表、简化显示/原始导出、并排、切换、导出网格收集 |
 | `ui_panel.h/cpp` | 可选 ImGui 参数面板（关闭时为 no-op） |
@@ -621,10 +662,12 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 | `case_builder.h/cpp` | 配置解析（含 5 个颜色字段）、轮廓开孔、外壳与 5 种形状生成、分件生成 |
 | `math3d.h` | `Vec3` / `Mat4`（复用自 `blackhole_simulation`） |
 | `slicer.h/cpp` | 3D 切片引擎（三角-平面求交 / 轮廓缝合 / 外壳偏移 / 填充 / G-code·SVG·DXF / ini 解析） |
-| `selftest.cpp` | **235 项**无头回归自检（含 21 项切片 + 3 项蒙皮 + 20 项贴图 + 4 项 STEP B-rep + 11 项格式/孔壁/接缝 + 16 项 USD/网格处理 + 4 项装配变换 + **5 项真实 SW 文件专项**，纳入 CMake 与构建脚本） |
-| `tools/fetch_real_samples.py` | 下载真实 CAD 样本（`sw_wobble.step`，SW2019 英寸装配，约 1.1MB）到项目根，不入库 |
+| `selftest.cpp` | **244 项**无头回归自检（含 21 项切片 + 3 项蒙皮 + 20 项贴图 + 4 项 STEP B-rep + 11 项格式/孔壁/接缝 + 16 项 USD/网格处理 + 4 项装配变换 + 4 项 B 样条夹具 + **5 项真实 SW 文件专项**，纳入 CMake 与构建脚本） |
+| `tools/fetch_real_samples.py` | 下载真实 CAD 样本（`sw_wobble.step` SW2019 英寸装配 1.1MB、`um_1159.step` SW2015 单件 9.8MB）到项目根，不入库 |
 | `tools/check_docs.py` | 文档-代码一致性校验（格式数、界面文案、自检项数、配置份数），CI 与本地都跑 |
-| `sw_wobble.step`（不入库） | 真实 SW2019 装配：19907 三角形 / 203.20×305.94×198.95mm / 13 面（B 样条）未导入 |
+| `sw_wobble.step`（不入库） | 真实 SW2019 装配：**20418** 三角形 / 203.20×305.94×198.95mm / 零警告 |
+| `um_1159.step`（不入库） | 真实 SW2015 单件（Ultimaker 2+ 的 1159-D）：**256290** 三角形 / 42.3×214.8×320mm / 体积 **95865**mm³ / 零警告 |
+| `step_bspline.step` | B 样条曲面夹具：同一方片写成 SolidWorks 简单实体与 AP214 复杂实体（含权重），CI 也跑 |
 | `.github/workflows/ci.yml` | UCRT64 构建 + 自检 + no-ImGui 构建 + 文档校验，已在 Actions 双绿 |
 | `gui_capture.py` | GUI 实拍脚本（按键 / 拖放 / 另存为模拟 + PNG 截图），18 个场景 |
 | `full_check.py` | 全功能 + 资源占用检测脚本，产出 `test_reports/<时间戳>/report.md`；目录已 `.gitignore` |

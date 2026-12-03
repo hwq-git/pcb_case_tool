@@ -681,6 +681,20 @@ int main(int argc, char** argv) {
                     lo.x,lo.y,lo.z,hi.x,hi.y,hi.z);
         std::printf("INFO_SIZE=%.4f,%.4f,%.4f\n", hi.x-lo.x,hi.y-lo.y,hi.z-lo.z);
         std::printf("INFO_WARN=%s\n", lastLoadWarning().empty()?"(none)":lastLoadWarning().c_str());
+        // 有符号体积（散度定理）：闭合实体的体积应当为正且量级合理；
+        // 面错位、绕序翻转、实例重复都会立刻把体积搞成 0 / 负数 / 离谱值。
+        {
+            double vol = 0.0;
+            for (size_t i = 0; i + 2 < m.idx.size(); i += 3) {
+                const uint32_t a = m.idx[i], b = m.idx[i+1], c = m.idx[i+2];
+                if (a >= m.pos.size() || b >= m.pos.size() || c >= m.pos.size()) continue;
+                const Vec3& p0 = m.pos[a];
+                const Vec3& p1 = m.pos[b];
+                const Vec3& p2 = m.pos[c];
+                vol += dot(p0, cross(p1, p2)) / 6.0;
+            }
+            std::printf("INFO_VOLUME=%.2f\n", vol);
+        }
         if (m.hasColors()) std::printf("INFO_COLORS=1\n");
         return 0;
     }

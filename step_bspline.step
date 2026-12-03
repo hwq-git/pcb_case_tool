@@ -1,0 +1,74 @@
+ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION(('B-spline surface fixture: simple entity + complex/rational entity'),'2;1');
+FILE_NAME('step_bspline.step','2026-12-03T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));
+ENDSEC;
+DATA;
+/* ---- 面 1：SolidWorks 风格的简单实体 B_SPLINE_SURFACE_WITH_KNOTS（13 个参数） ---- */
+#1 = CARTESIAN_POINT('',(0.0,0.0,0.0));
+#2 = CARTESIAN_POINT('',(10.0,0.0,0.0));
+#3 = CARTESIAN_POINT('',(10.0,10.0,0.0));
+#4 = CARTESIAN_POINT('',(0.0,10.0,0.0));
+#5 = VERTEX_POINT('',#1);
+#6 = VERTEX_POINT('',#2);
+#7 = VERTEX_POINT('',#3);
+#8 = VERTEX_POINT('',#4);
+#9 = DIRECTION('',(1.,0.,0.));
+#10 = DIRECTION('',(0.,1.,0.));
+#11 = DIRECTION('',(-1.,0.,0.));
+#12 = DIRECTION('',(0.,-1.,0.));
+#13 = VECTOR('',#9,10.0);
+#14 = VECTOR('',#10,10.0);
+#15 = VECTOR('',#11,10.0);
+#16 = VECTOR('',#12,10.0);
+#17 = LINE('',#1,#13);
+#18 = LINE('',#2,#14);
+#19 = LINE('',#3,#15);
+#20 = LINE('',#4,#16);
+#21 = EDGE_CURVE('',#5,#6,#17,.T.);
+#22 = EDGE_CURVE('',#6,#7,#18,.T.);
+#23 = EDGE_CURVE('',#7,#8,#19,.T.);
+#24 = EDGE_CURVE('',#8,#5,#20,.T.);
+#25 = ORIENTED_EDGE('',*,*,#21,.T.);
+#26 = ORIENTED_EDGE('',*,*,#22,.T.);
+#27 = ORIENTED_EDGE('',*,*,#23,.T.);
+#28 = ORIENTED_EDGE('',*,*,#24,.T.);
+#29 = EDGE_LOOP('',(#25,#26,#27,#28));
+#30 = FACE_OUTER_BOUND('',#29,.T.);
+/* 度数 1x1、控制点 2x2、节点 (0,0,1,1) 两向都是双线性 —— 边界与四条直线严格重合 */
+#31 = B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1,#2),(#4,#3)),.UNSPECIFIED.,.F.,.F.,.F.,
+        (2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);
+#32 = ADVANCED_FACE('',(#30),#31,.T.);
+
+/* ---- 面 2：AP214 风格的复杂实体（度数/控制点 + 节点 + 权重分开写），沿 +X 平移 20 ---- */
+#41 = CARTESIAN_POINT('',(20.0,0.0,0.0));
+#42 = CARTESIAN_POINT('',(30.0,0.0,0.0));
+#43 = CARTESIAN_POINT('',(30.0,10.0,0.0));
+#44 = CARTESIAN_POINT('',(20.0,10.0,0.0));
+#45 = VERTEX_POINT('',#41);
+#46 = VERTEX_POINT('',#42);
+#47 = VERTEX_POINT('',#43);
+#48 = VERTEX_POINT('',#44);
+#49 = LINE('',#41,#13);
+#50 = LINE('',#42,#14);
+#51 = LINE('',#43,#15);
+#52 = LINE('',#44,#16);
+#53 = EDGE_CURVE('',#45,#46,#49,.T.);
+#54 = EDGE_CURVE('',#46,#47,#50,.T.);
+#55 = EDGE_CURVE('',#47,#48,#51,.T.);
+#56 = EDGE_CURVE('',#48,#45,#52,.T.);
+#57 = ORIENTED_EDGE('',*,*,#53,.T.);
+#58 = ORIENTED_EDGE('',*,*,#54,.T.);
+#59 = ORIENTED_EDGE('',*,*,#55,.T.);
+#60 = ORIENTED_EDGE('',*,*,#56,.T.);
+#61 = EDGE_LOOP('',(#57,#58,#59,#60));
+#62 = FACE_OUTER_BOUND('',#61,.T.);
+#63 = ( BOUNDED_SURFACE() SURFACE()
+        B_SPLINE_SURFACE(1,1,((#41,#42),(#44,#43)),.UNSPECIFIED.,.F.,.F.,.F.)
+        B_SPLINE_SURFACE_WITH_KNOTS((2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.)
+        RATIONAL_B_SPLINE_SURFACE(((1.,1.),(1.,1.)))
+        GEOMETRIC_REPRESENTATION_ITEM() REPRESENTATION_ITEM('') );
+#64 = ADVANCED_FACE('',(#62),#63,.T.);
+ENDSEC;
+END-ISO-10303-21;

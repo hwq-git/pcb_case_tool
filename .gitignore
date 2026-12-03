@@ -29,3 +29,4 @@ imgui.ini
 
 # 真实 CAD 回归样本：用 tools/fetch_real_samples.py 下载，不入库（体积 + 第三方版权）
 sw_wobble.step
+um_1159.step

@@ -1,7 +1,38 @@
 # 变更说明（2026-12-03）
 
-> 变更按时间倒序记录（近两轮：真实 SolidWorks 装配体回灌验证 → STEP 装配变换 + CI 实跑；更早：宣称-实现对齐 → 五种只读格式 → OBJ 贴图修复 → 贴图颜色/UV → 贴图支持 → 蒙皮修复 → 3D 切片 → 可选 ImGui + 六格式）。
+> 变更按时间倒序记录（近三轮：B 样条曲面补全 → 真实 SolidWorks 装配体回灌验证 → STEP 装配变换 + CI 实跑；更早：宣称-实现对齐 → 五种只读格式 → OBJ 贴图修复 → 贴图颜色/UV → 贴图支持 → 蒙皮修复 → 3D 切片 → 可选 ImGui + 六格式）。
 > **配套文档**：[`README.md`](README.md) 用法、[`TUTORIAL.md`](TUTORIAL.md) 教程、[`PROJECT_STATUS.md`](PROJECT_STATUS.md) 完整状态与全量踩坑表、[`HANDOVER.md`](HANDOVER.md) 接手入口
+
+---
+
+## 本轮：B 样条曲面补全（2026-12-03）
+
+**背景**：上一轮真实文件回灌后，`um_1159.step` 与 `sw_wobble.step` 的剩余缺口**全部是 `B_SPLINE_SURFACE`**——SolidWorks 导出圆角、加强肋、管件的常用曲面。这是 STEP 里最后一块整类缺口。
+
+**先纠正一个假象**：上一轮记的 `um_1159.step`「430 面未导入」是样本只下到约 7MB（HTTP 截断）造成的；完整 9.79MB 文件的真实缺口只有 **12 个 B 样条面**。样本残缺会伪装成解析缺陷，下完先核字节数。
+
+| 类别 | 改动 |
+|---|---|
+| STEP 曲面 | 新增 `kind==5` B 样条曲面：**两种写法**都支持——SolidWorks 简单实体 `B_SPLINE_SURFACE_WITH_KNOTS`（13 参）与 AP214 复杂实体 `( BOUNDED_SURFACE() B_SPLINE_SURFACE(...) B_SPLINE_SURFACE_WITH_KNOTS(uM,vM,uK,vK,..) RATIONAL_B_SPLINE_SURFACE(w) )` |
+| NURBS 求值 | 照 NURBS Book A2.2 / A2.3 实现 `basisFuns` / `basisDerivs`，有理形式走商法则；`bu==0 && bv==0` 的支集外控制点跳过 |
+| 反投影 | 阻尼高斯-牛顿 + 回溯线搜索 + 粗网格换种子；**不夹边界**（夹了会把解钉在角点，残差 285mm 永不下降） |
+| 退化兜底 | `um_1159` 末端肋面是 0.5mm×285mm 的**秩 1 退化窄带**，反投影无穷多解。按「uv 面积 / 真实面积 ∈ [0.75,1.5]」判退化，退化面走三维路径：`resolveLoopXYZEdges`（复用 `CurveCache` 保证与相邻面重合）→ Newell 平面 → 耳切 → 索引版 `bridgeHolesIdx` 接内环 |
+| 客观判据 | `--info` 新增 `INFO_VOLUME`（散度定理）。开口边统计试过但无判别力（T 型接缝让完好的螺母也有上千条），已删 |
+| 夹具 | 新增 `step_bspline.step`：同一 10×10 方片写成简单实体与带权重的复杂实体，沿 +X 平移 20，CI 也能覆盖两条解析路径 |
+| 诊断 | `STEP_NO_BSPLINE=1` 可禁用 B 样条做 A/B 量化 |
+| 验证 | 自检 **235 → 244**；`um_1159` 零警告 / 体积 95864.6mm³；`sw_wobble` 零警告 / 20418 三角形 |
+
+**A/B 量化**：`STEP_NO_BSPLINE=1` 下 `um_1159` 体积 90484.22 → 95864.60（**+5380mm³** ≈ 12 条 0.5×285mm 肋）；`wobble` 仅 +365（毫米级圆角片）。数字对得上，说明补的是真几何而不是「三角形变多了」。
+
+**实测对比**：
+
+| 文件 | 之前 | 之后 |
+|---|---|---|
+| `um_1159.step` | 255624 三角形 / 12 面未导入 | **256290** / 零警告 / 42.3×214.8×**320**mm / **95864.6**mm³ |
+| `sw_wobble.step` | 19907 三角形 / 13 面未导入 | **20418** / 零警告 / 203.20×305.94×198.95mm |
+| `step_brep_m3.step` | 2623 / 47.40mm³ | 不变（回归无影响） |
+
+GUI 实拍：`gui_shots_bspline/shot_step_front.png`（管件 + 端部块体连续闭合）、`shot_wobble.png`。**25 万面要 `PCB_CAPTURE_WAIT=120`**，GUI 还要跑显示简化 256290→17559。
 
 ---
 

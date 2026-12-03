@@ -3,10 +3,10 @@
 """下载真实 CAD 样本，用于 STEP 解析的端到端回归。
 
 为什么不把这些文件提交进仓库：
-  - 体积（本文件约 1.2MB）；
+  - 体积（sw_wobble 约 1.2MB，um_1159 约 9.8MB）；
   - 版权（第三方设计，非本项目所有）。
 
-自检（selftest）在检测到 sw_wobble.step 存在时会额外跑 4 条断言，
+自检（selftest）检测到对应文件存在时会额外跑真实文件断言，
 不存在就打印「[跳过]」，不会失败。
 
 用法：
@@ -22,13 +22,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SAMPLES = [
     {
         "name": "sw_wobble.step",
-        "desc": "SolidWorks 2019 装配体（英寸单位、无 PCURVE、6 个铆钉实例）",
+        "desc": "SolidWorks 2019 装配体（英寸单位、无 PCURVE、6 个铆钉实例、13 张 B 样条圆角面）",
         "urls": [
             "https://cdn.jsdelivr.net/gh/TGSRoboticsTeam/Resources@master/am-4291%20Wobble%20Goal.STEP",
             "https://raw.githubusercontent.com/TGSRoboticsTeam/Resources/master/am-4291%20Wobble%20Goal.STEP",
         ],
         "min_size": 900_000,          # 少于这个多半是错误页
         "check": b"NEXT_ASSEMBLY_USAGE_OCCURRENCE",
+    },
+    {
+        "name": "um_1159.step",
+        "desc": "Ultimaker 2+ 零件 1159-D（SolidWorks 2015、毫米、AP214 复杂实体 B 样条）",
+        "urls": [
+            "https://cdn.jsdelivr.net/gh/SMHRambo/Ultimaker2Plus@master/1159-D.STEP",
+            "https://raw.githubusercontent.com/SMHRambo/Ultimaker2Plus/master/1159-D.STEP",
+        ],
+        "min_size": 9_000_000,        # 完整文件约 9.79MB；只下到几 MB 会缺实体、误判成"环解析失败"
+        "check": b"B_SPLINE_SURFACE_WITH_KNOTS",
     },
 ]
 

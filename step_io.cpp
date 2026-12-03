@@ -321,12 +321,46 @@ static std::vector<std::string> argsOf(const EntityMap& em, int id) {
 // ---------- 参数曲面 ----------
 
 struct ParamSurface {
-    int kind;                 // 0 plane, 1 cylinder, 2 cone, 3 sphere, 4 torus
+    int kind;                 // 0 plane, 1 cylinder, 2 cone, 3 sphere, 4 torus, 5 b-spline
     Vec3 o, x, y, n;          // 放置：n 法线/轴向，x 参考方向，y = n × x
     double r, semiAngle;
     double majorR;            // torus 的主半径（r 为管半径）
-    ParamSurface() : kind(-1), r(0), semiAngle(0), majorR(0) {}
+
+    // --- B 样条 / NURBS 曲面（kind == 5）---
+    // SolidWorks 写简单实体（度数在 B_SPLINE_SURFACE_WITH_KNOTS 里），
+    // AP214/Ultimaker 写复杂实体（度数在 B_SPLINE_SURFACE、节点在 _WITH_KNOTS、
+    // 权重在 RATIONAL_B_SPLINE_SURFACE），两条路径最终都落到这里。
+    int degU, degV;                        // 次数
+    int nU, nV;                            // 控制点数（u 行、v 列）
+    std::vector<Vec3> cp;                  // [iu * nV + iv]
+    std::vector<double> w;                 // 权重，空表示全 1（非有理）
+    std::vector<double> knotU, knotV;      // 已按多重度展开的节点向量
+    double u0, u1, v0, v1;                 // 参数域（两端节点）
+    bool uClosed, vClosed;
+    // 求逆是迭代的，沿同一条边顺序投影时上一次的解是最好的种子；
+    // 面网格化时 surf 是局部对象，所以缓存放在结构体里最省事。
+    mutable DVec2 lastUV;
+    mutable bool hasLastUV;
+
+    ParamSurface()
+        : kind(-1), r(0), semiAngle(0), majorR(0),
+          degU(0), degV(0), nU(0), nV(0),
+          u0(0), u1(1), v0(0), v1(1), uClosed(false), vClosed(false),
+          hasLastUV(false) {}
 };
+
+// 下面几个实现在文件后半段（B 样条解析要复用 parseKnotData / subEntityArgs）。
+static Vec3 xformPoint(const Mat4& m, const Vec3& p);
+static bool degenerate3(const Vec3& a, const Vec3& b, const Vec3& c);
+static bool subEntityArgs(const std::string& inner, const std::string& name, std::string& out);
+static bool assembleBSplineSurface(const EntityMap& em, int degU, int degV,
+                                   const std::string& cpsArg,
+                                   const std::string& uMultArg, const std::string& vMultArg,
+                                   const std::string& uKnotArg, const std::string& vKnotArg,
+                                   const std::string* weightsArg, ParamSurface& s);
+static bool evalBSplineSurface(const ParamSurface& s, const DVec2& uv,
+                               Vec3& pt, Vec3* dU, Vec3* dV);
+static DVec2 inverseBSplineSurface(const ParamSurface& s, const Vec3& p);
 
 static bool direction3(const EntityMap& em, int id, Vec3& d) {
     std::vector<std::string> a = argsOf(em, id);
@@ -359,7 +393,9 @@ static bool buildSurface(const EntityMap& em, int id, ParamSurface& s) {
     const StepEntity* e = getEntity(em, id);
     if (!e) return false;
     std::vector<std::string> a = splitArgs(e->args);
-    if (a.size() < 2) return false;
+    // 复杂实体的参数是若干「子实体(...)」串联，顶层切分只得到 1 段，
+    // 不能因为 a.size() < 2 就否掉（B 样条曲面全是这种写法）。
+    if (a.size() < 2 && e->name != "__COMPLEX__") return false;
     if (e->name == "PLANE") {
         s.kind = 0;
     } else if (e->name == "CYLINDRICAL_SURFACE") {
@@ -384,14 +420,48 @@ static bool buildSurface(const EntityMap& em, int id, ParamSurface& s) {
         s.majorR = parseDouble(a[2], ok1);
         s.r      = parseDouble(a[3], ok2);
         if (!ok1 || !ok2 || s.r <= 0 || s.majorR < 0) return false;
+    } else if (e->name == "B_SPLINE_SURFACE_WITH_KNOTS") {
+        // SolidWorks 的写法：度数、控制点、节点全在同一条简单实体里（13 个参数）
+        if (a.size() < 12) return false;
+        if (std::getenv("STEP_NO_BSPLINE")) return false;   // 诊断开关：A/B 对比用
+        const int dU = (int)std::strtol(a[1].c_str(), 0, 10);
+        const int dV = (int)std::strtol(a[2].c_str(), 0, 10);
+        s.kind = 5;
+        s.uClosed = a.size() > 5 && ext::lower(a[5]).find('t') != std::string::npos;
+        s.vClosed = a.size() > 6 && ext::lower(a[6]).find('t') != std::string::npos;
+        return assembleBSplineSurface(em, dU, dV, a[3], a[8], a[9], a[10], a[11], 0, s);
+    } else if (e->name == "__COMPLEX__") {
+        // AP214 常见写法：度数在 B_SPLINE_SURFACE、节点在 _WITH_KNOTS、
+        // 权重在 RATIONAL_B_SPLINE_SURFACE，三块拼起来才是一张曲面。
+        if (std::getenv("STEP_NO_BSPLINE")) return false;   // 诊断开关：A/B 对比用
+        std::string base, knot, rat;
+        if (!subEntityArgs(e->args, "B_SPLINE_SURFACE", base)) return false;
+        if (!subEntityArgs(e->args, "B_SPLINE_SURFACE_WITH_KNOTS", knot)) return false;
+        std::vector<std::string> ba = splitArgs(base);
+        std::vector<std::string> ka = splitArgs(knot);
+        if (ba.size() < 4 || ka.size() < 4) return false;
+        const int dU = (int)std::strtol(ba[0].c_str(), 0, 10);
+        const int dV = (int)std::strtol(ba[1].c_str(), 0, 10);
+        s.kind = 5;
+        s.uClosed = ba.size() > 4 && ext::lower(ba[4]).find('t') != std::string::npos;
+        s.vClosed = ba.size() > 5 && ext::lower(ba[5]).find('t') != std::string::npos;
+        std::vector<std::string> ra;
+        if (subEntityArgs(e->args, "RATIONAL_B_SPLINE_SURFACE", rat)) ra = splitArgs(rat);
+        return assembleBSplineSurface(em, dU, dV, ba[2], ka[0], ka[1], ka[2], ka[3],
+                                      ra.empty() ? 0 : &ra[0], s);
     } else {
-        return false;                    // B_SPLINE_SURFACE 等暂不支持
+        return false;                    // BEZIER_SURFACE 等仍不支持
     }
     return axis3(em, parseRef(a[1]), s.o, s.x, s.y, s.n);
 }
 
-// 参数域 -> 三维。u 为角度（弧度），v 为沿轴向距离。
+// 参数域 -> 三维。u 为角度（弧度）、v 为沿轴向距离；B 样条直接用 (u,v) 求值。
 static Vec3 surfacePoint(const ParamSurface& s, const DVec2& uv) {
+    if (s.kind == 5) {
+        Vec3 p(s.o);
+        evalBSplineSurface(s, uv, p, 0, 0);
+        return p;
+    }
     double ca = std::cos(uv.x), sa = std::sin(uv.x);
     Vec3 radial = s.x * (float)ca + s.y * (float)sa;
     if (s.kind == 0) return s.o + s.x * (float)uv.x + s.y * (float)uv.y;
@@ -410,6 +480,7 @@ static Vec3 surfacePoint(const ParamSurface& s, const DVec2& uv) {
 
 // 三维 -> 参数域。hintU 用于解决圆柱/圆锥 seam 的 2π 歧义。
 static DVec2 surfaceInverse(const ParamSurface& s, const Vec3& p, double hintU) {
+    if (s.kind == 5) return inverseBSplineSurface(s, p);   // 迭代求逆，hintU 不适用
     Vec3 d = p - s.o;
     if (s.kind == 0)
         return DVec2(dot(d, s.x), dot(d, s.y));
@@ -521,6 +592,323 @@ static bool subEntityArgs(const std::string& inner, const std::string& name, std
         return true;
     }
     return false;
+}
+
+// ---------- B 样条 / NURBS 曲面：基函数、求值、迭代求逆、解析 ----------
+//
+// 两条来源写法不同，但数值上都是 S(u,v) = ΣΣ N_i(u)N_j(v)w_ij P_ij / ΣΣ N_i N_j w_ij：
+//   ① SolidWorks 简单实体 B_SPLINE_SURFACE_WITH_KNOTS(name,degU,degV,cps,...,uMult,vMult,uKnot,vKnot,..)
+//   ② AP214 复杂实体：B_SPLINE_SURFACE(degU,degV,cps,..) + B_SPLINE_SURFACE_WITH_KNOTS(uMult,vMult,uKnot,vKnot,..)
+//      + 可选 RATIONAL_B_SPLINE_SURFACE(weights)
+// 这些文件几乎都不写 PCURVE，边界只能先在三维采样再反投影，所以必须能求逆。
+
+// p 次基函数；结果 N[0..n]，非零段只在 span-p..span。
+// 采用 NURBS Book A2.2 的局部数组写法：局部第 j 项对应全局 span-p+j。
+// （早期版本把局部索引当全局索引用，基函数和不为 1，求值直接失败。）
+static void basisFuns(const std::vector<double>& U, int p, int n, double t,
+                      std::vector<double>& N) {
+    N.assign((size_t)n + 2, 0.0);
+    if (p < 0 || (int)U.size() < n + p + 2) return;
+    const double lo = U[p], hi = U[n + 1];
+    if (t <= lo) t = lo;
+    if (t >= hi) t = hi;
+    int span = n;
+    if (t < hi) {
+        for (int i = p; i <= n; ++i)
+            if (t >= U[i] && t < U[i + 1]) { span = i; break; }
+    }
+    std::vector<double> Nloc((size_t)p + 1, 0.0);
+    std::vector<double> left((size_t)p + 1, 0.0), right((size_t)p + 1, 0.0);
+    Nloc[0] = 1.0;
+    for (int j = 1; j <= p; ++j) {
+        left[j]  = t - U[span + 1 - j];
+        right[j] = U[span + j] - t;
+        double saved = 0.0;
+        for (int r = 0; r < j; ++r) {
+            const double den = right[r + 1] + left[j - r];
+            const double tmp = den > 1e-14 ? Nloc[r] / den : 0.0;
+            Nloc[r] = saved + right[r + 1] * tmp;
+            saved   = left[j - r] * tmp;
+        }
+        Nloc[j] = saved;
+    }
+    for (int j = 0; j <= p; ++j) {
+        const int idx = span - p + j;
+        if (idx >= 0 && idx <= n) N[idx] = Nloc[j];
+    }
+}
+
+// 基函数及其一阶导（NURBS Book A2.3 的降阶形式）
+static void basisDerivs(const std::vector<double>& U, int p, int n, double t,
+                        std::vector<double>& N, std::vector<double>& dN) {
+    basisFuns(U, p, n, t, N);
+    dN.assign((size_t)n + 2, 0.0);
+    if (p == 0) return;
+    std::vector<double> lower;
+    basisFuns(U, p - 1, n, t, lower);
+    for (int i = 0; i <= n; ++i) {
+        const double d1 = (i + p < (int)U.size()) ? U[i + p] - U[i] : 0.0;
+        const double d2 = (i + p + 1 < (int)U.size()) ? U[i + p + 1] - U[i + 1] : 0.0;
+        double v = 0.0;
+        if (d1 > 1e-14) v += (double)p * lower[i] / d1;
+        if (d2 > 1e-14) v -= (double)p * lower[i + 1] / d2;
+        dN[i] = v;
+    }
+}
+
+static bool evalBSplineSurface(const ParamSurface& s, const DVec2& uv,
+                               Vec3& pt, Vec3* dU, Vec3* dV) {
+    if (s.nU < 2 || s.nV < 2) return false;
+    double u = uv.x, v = uv.y;
+    if (u < s.u0) u = s.u0;
+    if (u > s.u1) u = s.u1;
+    if (v < s.v0) v = s.v0;
+    if (v > s.v1) v = s.v1;
+    std::vector<double> Nu, dNu, Nv, dNv;
+    basisDerivs(s.knotU, s.degU, s.nU - 1, u, Nu, dNu);
+    basisDerivs(s.knotV, s.degV, s.nV - 1, v, Nv, dNv);
+    if ((int)Nu.size() < s.nU || (int)Nv.size() < s.nV) return false;
+    const bool rat = !s.w.empty();
+    double W = 0.0, WU = 0.0, WV = 0.0;
+    Vec3 A(0,0,0), AU(0,0,0), AV(0,0,0);
+    for (int i = 0; i < s.nU; ++i) {
+        const double bu = Nu[i], dbu = dNu[i];
+        for (int j = 0; j < s.nV; ++j) {
+            const double bv = Nv[j], dbv = dNv[j];
+            if (bu == 0.0 && bv == 0.0) continue;          // 支集外的组合直接跳过
+            const size_t k = (size_t)i * (size_t)s.nV + (size_t)j;
+            const double w = rat ? s.w[k] : 1.0;
+            const double base = bu * bv * w;
+            if (base == 0.0 && !dU && !dV) continue;
+            const Vec3& P = s.cp[k];
+            A = A + P * (float)base;
+            W += base;
+            if (dU) { const double g = dbu * bv * w; AU = AU + P * (float)g; WU += g; }
+            if (dV) { const double g = bu * dbv * w; AV = AV + P * (float)g; WV += g; }
+        }
+    }
+    if (std::fabs(W) < 1e-15) return false;
+    pt = A * (float)(1.0 / W);
+    if (dU) *dU = (AU - pt * (float)WU) * (float)(1.0 / W);
+    if (dV) *dV = (AV - pt * (float)WV) * (float)(1.0 / W);
+    return true;
+}
+
+// 三维点反投影到参数域：阻尼高斯-牛顿 + 回溯线搜索。
+// 这两点都是被真实文件逼出来的：
+//  ① 硬把越界的迭代点夹回定义域，会把解永久卡在角点上（ulp 级残差判据也救不回来），
+//     所以改成「步长折半直到残差真的下降」；
+//  ② 285mm 长的窄条带（u 只有 1mm 宽）条件数很差，加一点 LM 阻尼才稳定。
+// 种子优先用上一次的解（沿边顺序投影时几乎一步收敛），残差不够小再粗网格重来。
+static DVec2 inverseBSplineSurface(const ParamSurface& s, const Vec3& p) {
+    const double uSpan = s.u1 - s.u0, vSpan = s.v1 - s.v0;
+    if (!(uSpan > 0) || !(vSpan > 0)) return DVec2(s.u0, s.v0);
+    DVec2 uv(s.hasLastUV ? s.lastUV.x : 0.5 * (s.u0 + s.u1),
+             s.hasLastUV ? s.lastUV.y : 0.5 * (s.v0 + s.v1));
+    const double tol = 1e-4;                       // 单位 mm
+    const double maxStep = 0.6 * std::max(uSpan, vSpan);
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (attempt == 1) {                        // 换种子：粗网格找最近点
+            const int GU = 9, GV = 9;
+            double bestD = 1e300;
+            DVec2 best = uv;
+            for (int a = 0; a <= GU; ++a)
+                for (int b = 0; b <= GV; ++b) {
+                    DVec2 q(s.u0 + uSpan * a / GU, s.v0 + vSpan * b / GV);
+                    Vec3 S;
+                    if (!evalBSplineSurface(s, q, S, 0, 0)) continue;
+                    const Vec3 d = S - p;
+                    const double dd = dot(d, d);
+                    if (dd < bestD) { bestD = dd; best = q; }
+                }
+            uv = best;
+        }
+        double prev = 1e300;
+        for (int it = 0; it < 40; ++it) {
+            Vec3 S, a, b;
+            if (!evalBSplineSurface(s, uv, S, &a, &b)) break;
+            const Vec3 r = S - p;
+            const double res = length(r);
+            if (res < tol) { prev = res; break; }
+            if (res > prev * 1.000001 && it > 2) break;   // 不再下降，交给下一轮种子
+            prev = res;
+
+            const double aa = dot(a, a), ab = dot(a, b), bb = dot(b, b);
+            const double ar = dot(a, r), br = dot(b, r);
+            const double lambda = 1e-9 * (aa + bb) + 1e-18;   // LM 阻尼
+            const double det = (aa + lambda) * (bb + lambda) - ab * ab;
+            if (!(std::fabs(det) > 1e-20)) break;
+            DVec2 d(((ab * br - (bb + lambda) * ar) / det),
+                    ((ab * ar - (aa + lambda) * br) / det));
+            const double step = dlen(d);
+            if (step > maxStep) d = d * (maxStep / step);
+
+            bool moved = false;
+            double t = 1.0;
+            for (int ls = 0; ls < 10; ++ls, t *= 0.5) {
+                DVec2 cand = uv + d * t;
+                if (cand.x < s.u0) cand.x = s.u0;
+                if (cand.x > s.u1) cand.x = s.u1;
+                if (cand.y < s.v0) cand.y = s.v0;
+                if (cand.y > s.v1) cand.y = s.v1;
+                Vec3 S2;
+                if (!evalBSplineSurface(s, cand, S2, 0, 0)) continue;
+                if (length(S2 - p) < res * 0.999) { uv = cand; moved = true; break; }
+            }
+            if (!moved) break;
+            if (std::fabs(d.x) * t < 1e-12 * uSpan && std::fabs(d.y) * t < 1e-12 * vSpan) break;
+        }
+        Vec3 check;
+        if (evalBSplineSurface(s, uv, check, 0, 0) && length(check - p) < tol) break;
+    }
+    s.lastUV = uv;
+    s.hasLastUV = true;
+    return uv;
+}
+
+// 控制点/权重都是「列表的列表」：((#1,#2),(#3,#4))；也容忍单层平铺。
+static bool parseNestedRefRows(const std::string& s, std::vector<std::vector<int> >& rows) {
+    rows.clear();
+    std::string t = ext::trim(s);
+    if (t.size() < 2 || t[0] != '(' || t[t.size()-1] != ')') return false;
+    t = t.substr(1, t.size() - 2);
+    std::vector<std::string> parts = splitArgs(t);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        std::string p = ext::trim(parts[i]);
+        if (p.empty()) continue;
+        std::vector<int> row;
+        if (p[0] == '(') {
+            if (!parseRefList(p, row)) return false;
+        } else {
+            int id = parseRef(p);
+            if (id < 0) return false;
+            row.push_back(id);
+        }
+        rows.push_back(row);
+    }
+    return !rows.empty();
+}
+
+static bool parseNestedDoubleRows(const std::string& s, std::vector<std::vector<double> >& rows) {
+    rows.clear();
+    std::string t = ext::trim(s);
+    if (t.size() < 2 || t[0] != '(' || t[t.size()-1] != ')') return false;
+    t = t.substr(1, t.size() - 2);
+    std::vector<std::string> parts = splitArgs(t);
+    for (size_t i = 0; i < parts.size(); ++i) {
+        std::string p = ext::trim(parts[i]);
+        if (p.empty()) continue;
+        std::vector<double> row;
+        if (p[0] == '(') {
+            std::vector<std::string> inner = splitArgs(p.substr(1, p.size() - 2));
+            for (size_t k = 0; k < inner.size(); ++k) {
+                bool ok = false;
+                double v = parseDouble(inner[k], ok);
+                if (!ok) return false;
+                row.push_back(v);
+            }
+        } else {
+            bool ok = false;
+            double v = parseDouble(p, ok);
+            if (!ok) return false;
+            row.push_back(v);
+        }
+        rows.push_back(row);
+    }
+    return !rows.empty();
+}
+
+static bool assembleBSplineSurface(const EntityMap& em, int degU, int degV,
+                                   const std::string& cpsArg,
+                                   const std::string& uMultArg, const std::string& vMultArg,
+                                   const std::string& uKnotArg, const std::string& vKnotArg,
+                                   const std::string* weightsArg, ParamSurface& s) {
+    if (degU < 1 || degU > 9 || degV < 1 || degV > 9) return false;
+    std::vector<std::vector<int> > rows;
+    if (!parseNestedRefRows(cpsArg, rows)) return false;
+
+    std::vector<std::string> tmp;
+    tmp.push_back(uMultArg); tmp.push_back(uKnotArg);
+    if (!parseKnotData(tmp, 0, 1, degU, s.knotU)) return false;
+    tmp.clear();
+    tmp.push_back(vMultArg); tmp.push_back(vKnotArg);
+    if (!parseKnotData(tmp, 0, 1, degV, s.knotV)) return false;
+
+    // 控制点数必须与节点向量自洽：knots = nCP + degree + 1
+    const int cu = (int)s.knotU.size() - degU - 1;
+    const int cv = (int)s.knotV.size() - degV - 1;
+    if (cu < 2 || cv < 2) return false;
+
+    std::vector<std::vector<int> > grid;       // grid[u][v]
+    const size_t r0 = rows[0].size();
+    if ((int)rows.size() == cu && (int)r0 == cv) {
+        grid = rows;
+    } else if ((int)rows.size() == cv && (int)r0 == cu) {
+        grid.assign((size_t)cu, std::vector<int>((size_t)cv, 0));   // 转置
+        for (int i = 0; i < cu; ++i)
+            for (int j = 0; j < cv; ++j)
+                grid[i][j] = rows[(size_t)j][(size_t)i];
+    } else if (rows.size() == 1 && (int)r0 == cu * cv) {
+        grid.assign((size_t)cu, std::vector<int>((size_t)cv, 0));   // 平铺
+        for (int i = 0; i < cu; ++i)
+            for (int j = 0; j < cv; ++j)
+                grid[i][j] = rows[0][(size_t)i * (size_t)cv + (size_t)j];
+    } else {
+        if (std::getenv("STEP_DEBUG"))
+            std::fprintf(stderr, "STEP_DEBUG bspline: 控制点网 %dx%zu 与节点 %dx%d 不符\n",
+                         (int)rows.size(), r0, cu, cv);
+        return false;
+    }
+
+    s.degU = degU; s.degV = degV;
+    s.nU = cu; s.nV = cv;
+    s.cp.assign((size_t)cu * (size_t)cv, Vec3(0,0,0));
+    for (int i = 0; i < cu; ++i)
+        for (int j = 0; j < cv; ++j) {
+            Vec3 p;
+            if (!point3(em, grid[i][j], p)) return false;
+            s.cp[(size_t)i * (size_t)cv + (size_t)j] = p;
+        }
+
+    s.w.clear();
+    if (weightsArg) {
+        std::vector<std::vector<double> > wr;
+        if (parseNestedDoubleRows(*weightsArg, wr)) {
+            std::vector<std::vector<double> > wg;
+            if ((int)wr.size() == cu && (int)wr[0].size() == cv) wg = wr;
+            else if ((int)wr.size() == cv && (int)wr[0].size() == cu) {
+                // 与控制点同向转置
+                wg.assign((size_t)cu, std::vector<double>((size_t)cv, 1.0));
+                for (int i = 0; i < cu; ++i)
+                    for (int j = 0; j < cv; ++j) wg[i][j] = wr[(size_t)j][(size_t)i];
+            } else if (wr.size() == 1 && (int)wr[0].size() == cu * cv) {
+                wg.assign((size_t)cu, std::vector<double>((size_t)cv, 1.0));
+                for (int i = 0; i < cu; ++i)
+                    for (int j = 0; j < cv; ++j) wg[i][j] = wr[0][(size_t)i * (size_t)cv + (size_t)j];
+            }
+            if (!wg.empty()) {
+                s.w.assign((size_t)cu * (size_t)cv, 1.0);
+                for (int i = 0; i < cu; ++i)
+                    for (int j = 0; j < cv; ++j) {
+                        const double v = wg[i][j];
+                        s.w[(size_t)i * (size_t)cv + (size_t)j] = (std::fabs(v) > 1e-12) ? v : 1.0;
+                    }
+            }
+        }
+    }
+
+    s.u0 = s.knotU[(size_t)degU];
+    s.u1 = s.knotU[(size_t)cu];
+    s.v0 = s.knotV[(size_t)degV];
+    s.v1 = s.knotV[(size_t)cv];
+    if (!(s.u1 > s.u0) || !(s.v1 > s.v0)) return false;
+
+    s.o = s.cp[0];                       // B 样条没有 AXIS2_PLACEMENT，o/x/y/n 仅作占位
+    s.x = Vec3(1,0,0); s.y = Vec3(0,1,0); s.n = Vec3(0,0,1);
+    s.kind = 5;
+    s.hasLastUV = false;
+    return true;
 }
 
 static bool parseCurveGeom(const EntityMap& em, int id, CurveGeom& g) {
@@ -1200,14 +1588,16 @@ static bool resolveLoopUV(const EntityMap& em, const ParamSurface& surf,
             if (out.empty() || !sameUV(out.back(), seg[k])) out.push_back(seg[k]);
     }
     // 先展开接缝两侧的 u，否则闭合点实际相差 2π，sameUV 检测不到。
-    if (surf.kind != 0 && out.size() >= 3) {
+    // 只有圆柱/圆锥/球/环面的 u 是角度；B 样条的 u 是节点参数，不能按 2π 折。
+    const bool angularU = surf.kind >= 1 && surf.kind <= 4;
+    if (angularU && out.size() >= 3) {
         unwrapLoopU(out);
         if (sameUV(out.front(), out.back())) out.pop_back();
     }
     if (out.size() >= 2 && sameUV(out.front(), out.back())) out.pop_back();
     // 整圆 + 缝边组成的环在参数域具有 2π 周期性；若两侧被折到同一 u，
     // 面积会退化成 0。尝试在某个顶点后整段平移 ±2π，恢复真实矩形域。
-    if (surf.kind != 0 && out.size() > 4 && std::fabs(uvArea(out)) < 1e-6) {
+    if (angularU && out.size() > 4 && std::fabs(uvArea(out)) < 1e-6) {
         double best = std::fabs(uvArea(out));
         int bestAt = -1, bestSign = 0;
         for (int s = 1; s < (int)out.size(); ++s) {
@@ -1291,6 +1681,174 @@ static std::vector<DVec2> bridgeHoles(std::vector<DVec2> outer,
         cur = next;
     }
     return cur;
+}
+
+// ---------- 三维兜底三角化（B 样条面反投影失败时） ----------
+//
+// 有些 B 样条面在参数域是「秩 1」的窄带（两条轨线只差 0.5mm 且方向与走向平行），
+// 点反投影有无穷多解、牛顿必然病态。这类面的边界三维采样点本身就在曲面上，
+// 直接在最佳拟合平面里耳切即可：顶点位置准确，牺牲的只是面内鼓包的细分。
+
+// 收集 EDGE_LOOP 的三维边界，用与 resolveLoopUV 同一份三维缓存，保证与相邻面重合。
+static bool resolveLoopXYZEdges(const EntityMap& em, int loopId, const CurveCache& cache,
+                                std::vector<Vec3>& out) {
+    out.clear();
+    const StepEntity* lp = getEntity(em, loopId);
+    if (!lp) return false;
+    if (lp->name == "POLY_LOOP") return resolveLoopXYZ(em, loopId, out);
+    if (lp->name != "EDGE_LOOP") return false;
+    std::vector<std::string> la = splitArgs(lp->args);
+    if (la.size() < 2) return false;
+    std::vector<int> edges;
+    if (!parseRefList(la[1], edges)) return false;
+    for (size_t i = 0; i < edges.size(); ++i) {
+        const StepEntity* oe = getEntity(em, edges[i]);
+        if (!oe || oe->name != "ORIENTED_EDGE") return false;
+        std::vector<std::string> oa = splitArgs(oe->args);
+        if (oa.size() < 5) return false;
+        const bool reverse = ext::lower(oa[4]).find('f') != std::string::npos;
+        const StepEntity* ec = getEntity(em, parseRef(oa[3]));
+        if (!ec || ec->name != "EDGE_CURVE") return false;
+        std::vector<std::string> ea = splitArgs(ec->args);
+        if (ea.size() < 4) return false;
+        int curve3d = parseRef(ea[3]);
+        const StepEntity* sc = getEntity(em, curve3d);
+        if (sc && (sc->name == "SURFACE_CURVE" || sc->name == "SEAM_CURVE")) {
+            std::vector<int> refs;
+            collectRefs(sc->args, refs);
+            if (!refs.empty()) curve3d = refs[0];
+        }
+        CurveCache::const_iterator ci = cache.find(curve3d);
+        if (ci == cache.end() || ci->second.size() < 2) return false;
+        std::vector<Vec3> pts = ci->second;
+        if (reverse) std::reverse(pts.begin(), pts.end());
+        for (size_t k = 0; k < pts.size(); ++k)
+            if (out.empty() || length(pts[k] - out.back()) > 1e-6f) out.push_back(pts[k]);
+    }
+    if (out.size() >= 2 && length(out.front() - out.back()) < 1e-5f) out.pop_back();
+    return out.size() >= 3;
+}
+
+// 索引版孔桥接：只在最近的一对顶点之间开路，保证耳切不会跨孔连边
+static std::vector<int> bridgeHolesIdx(const std::vector<int>& outer,
+                                       const std::vector<std::vector<int> >& holes,
+                                       const std::vector<DVec2>& p2) {
+    std::vector<int> cur = outer;
+    for (size_t h = 0; h < holes.size(); ++h) {
+        const std::vector<int>& hole = holes[h];
+        if (hole.size() < 3 || cur.size() < 3) continue;
+        size_t oi = 0, hi = 0;
+        double best = 1e300;
+        for (size_t i = 0; i < cur.size(); ++i)
+            for (size_t j = 0; j < hole.size(); ++j) {
+                const DVec2 d = p2[cur[i]] - p2[hole[j]];
+                const double dist = ddot(d, d);
+                if (dist < best) { best = dist; oi = i; hi = j; }
+            }
+        std::vector<int> next;
+        const size_t n = cur.size();
+        for (size_t k = 1; k <= n; ++k) next.push_back(cur[(oi + k) % n]);
+        for (size_t k = 0; k < hole.size(); ++k) next.push_back(hole[(hi + k) % hole.size()]);
+        cur = next;
+    }
+    return cur;
+}
+
+static int emitFaceTriangles3D(const std::vector<std::vector<Vec3> >& loops,
+                               const Mat4& faceXf, bool flip, bool hasColor, const Vec3& col,
+                               Mesh& mesh, std::vector<Vec3>& colors, bool& usedColor) {
+    if (loops.empty()) return 0;
+    // 外环 = 三维面积最大的环；法线用 Newell 公式（对非平面多边形也稳定）
+    size_t outer = 0;
+    double bestArea = 0;
+    Vec3 bestN(0,0,0);
+    for (size_t l = 0; l < loops.size(); ++l) {
+        if (loops[l].size() < 3) continue;
+        Vec3 n(0,0,0);
+        for (size_t i = 0; i < loops[l].size(); ++i) {
+            const Vec3& a = loops[l][i];
+            const Vec3& b = loops[l][(i + 1) % loops[l].size()];
+            n = n + cross(a, b);
+        }
+        const double area = length(n) * 0.5;
+        if (area > bestArea) { bestArea = area; outer = l; bestN = n; }
+    }
+    if (bestArea < 1e-9) return 0;
+    const Vec3 nrm = normalize(bestN);
+    Vec3 ref = loops[outer][1] - loops[outer][0];
+    ref = ref - nrm * dot(ref, nrm);
+    if (length(ref) < 1e-9) return 0;
+    const Vec3 bx = normalize(ref), by = cross(nrm, bx);
+
+    std::vector<Vec3> all3;
+    std::vector<DVec2> p2;
+    std::vector<std::vector<int> > idx(loops.size());
+    for (size_t l = 0; l < loops.size(); ++l) {
+        for (size_t i = 0; i < loops[l].size(); ++i) {
+            const Vec3& p = loops[l][i];
+            idx[l].push_back((int)all3.size());
+            all3.push_back(p);
+            p2.push_back(DVec2((double)dot(p, bx), (double)dot(p, by)));
+        }
+    }
+    std::vector<int> outerIdx = idx[outer];
+    // 外环统一成 CCW
+    {
+        double a = 0;
+        for (size_t i = 0; i < outerIdx.size(); ++i) {
+            const DVec2& u = p2[outerIdx[i]];
+            const DVec2& v = p2[outerIdx[(i + 1) % outerIdx.size()]];
+            a += u.x * v.y - v.x * u.y;
+        }
+        if (a < 0) std::reverse(outerIdx.begin(), outerIdx.end());
+    }
+    std::vector<std::vector<int> > holes;
+    for (size_t l = 0; l < loops.size(); ++l) {
+        if (l == outer) continue;
+        std::vector<int> h = idx[l];
+        double a = 0;
+        for (size_t i = 0; i < h.size(); ++i) {
+            const DVec2& u = p2[h[i]];
+            const DVec2& v = p2[h[(i + 1) % h.size()]];
+            a += u.x * v.y - v.x * u.y;
+        }
+        if (a > 0) std::reverse(h.begin(), h.end());
+        holes.push_back(h);
+    }
+    std::vector<int> poly = bridgeHolesIdx(outerIdx, holes, p2);
+    if (poly.size() < 3) return 0;
+
+    std::vector<Vec3> flat(poly.size());
+    for (size_t i = 0; i < poly.size(); ++i)
+        flat[i] = Vec3((float)p2[poly[i]].x, (float)p2[poly[i]].y, 0.0f);
+    std::vector<int> tri;
+    ext::triangulatePolygon(flat, tri);
+    if (tri.size() < 3) return 0;
+
+    int added = 0;
+    for (size_t t = 0; t + 2 < tri.size(); t += 3) {
+        int i0 = tri[t], i1 = tri[t+1], i2 = tri[t+2];
+        if (i0 < 0 || i1 < 0 || i2 < 0 ||
+            (size_t)i0 >= poly.size() || (size_t)i1 >= poly.size() || (size_t)i2 >= poly.size())
+            continue;
+        double area2 = (flat[i1].x-flat[i0].x)*(flat[i2].y-flat[i0].y)
+                     - (flat[i1].y-flat[i0].y)*(flat[i2].x-flat[i0].x);
+        if (std::fabs(area2) < 1e-14) continue;
+        if (area2 < 0) std::swap(i1, i2);
+        if (flip) std::swap(i1, i2);
+        const Vec3 p0 = xformPoint(faceXf, all3[poly[i0]]);
+        const Vec3 p1 = xformPoint(faceXf, all3[poly[i1]]);
+        const Vec3 p2 = xformPoint(faceXf, all3[poly[i2]]);
+        if (degenerate3(p0, p1, p2)) continue;
+        if (mesh.pos.size() > 0xFFFFFFFFull - 3) break;
+        uint32_t base = (uint32_t)mesh.pos.size();
+        mesh.pos.push_back(p0); mesh.pos.push_back(p1); mesh.pos.push_back(p2);
+        mesh.idx.push_back(base); mesh.idx.push_back(base+1); mesh.idx.push_back(base+2);
+        colors.push_back(col); colors.push_back(col); colors.push_back(col);
+        if (hasColor) usedColor = true;
+        ++added;
+    }
+    return added;
 }
 
 static bool namedColor(const std::string& n, Vec3& c) {
@@ -1882,11 +2440,72 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
             } else loops.push_back(loop);
         }
         if (loops.empty()) {
+            // B 样条面可能反投影直接失败：走三维兜底
+            if (surf.kind == 5) {
+                std::vector<std::vector<Vec3> > loops3d;
+                for (size_t b = 0; b < bounds.size(); ++b) {
+                    const StepEntity* be = getEntity(em, bounds[b]);
+                    if (!be || (be->name != "FACE_BOUND" && be->name != "FACE_OUTER_BOUND")) continue;
+                    std::vector<std::string> ba = splitArgs(be->args);
+                    if (ba.size() < 2) continue;
+                    std::vector<Vec3> l3;
+                    if (resolveLoopXYZEdges(em, parseRef(ba[1]), curveCache, l3)) loops3d.push_back(l3);
+                }
+                const bool flip3 = fa.size() >= 4 && ext::lower(fa[3]).find('f') != std::string::npos;
+                std::map<int, Vec3>::const_iterator c3 = faceColors.find(faceId);
+                const bool has3 = c3 != faceColors.end();
+                const int add3 = emitFaceTriangles3D(loops3d, faceXf, flip3, has3,
+                                                    has3 ? c3->second : Vec3(1,1,1),
+                                                    mesh, colors, usedColor);
+                if (add3 > 0) { triCount += add3; ++faceCount; continue; }
+            }
             ++skippedLoop;
             if (std::getenv("STEP_DEBUG"))
                 std::fprintf(stderr, "STEP_DEBUG face %d: 无可用环 (bounds=%d)\n",
                              faceId, (int)bounds.size());
             continue;
+        }
+
+        // B 样条面退化校验：把 uv 环映射回三维算面积，与真实三维边界面积对不上
+        // （秩 1 窄带会把整个环压成一条线）就改用三维兜底。
+        if (surf.kind == 5) {
+            double areaUV = 0.0, areaXYZ = 0.0;
+            std::vector<std::vector<Vec3> > loops3d;
+            for (size_t l = 0; l < loops.size(); ++l) {
+                Vec3 n(0,0,0);
+                for (size_t i = 0; i < loops[l].size(); ++i) {
+                    const Vec3 a = surfacePoint(surf, loops[l][i]);
+                    const Vec3 b = surfacePoint(surf, loops[l][(i+1) % loops[l].size()]);
+                    n = n + cross(a, b);
+                }
+                areaUV += length(n) * 0.5;
+            }
+            for (size_t b = 0; b < bounds.size(); ++b) {
+                const StepEntity* be = getEntity(em, bounds[b]);
+                if (!be || (be->name != "FACE_BOUND" && be->name != "FACE_OUTER_BOUND")) continue;
+                std::vector<std::string> ba = splitArgs(be->args);
+                if (ba.size() < 2) continue;
+                std::vector<Vec3> l3;
+                if (!resolveLoopXYZEdges(em, parseRef(ba[1]), curveCache, l3)) continue;
+                Vec3 n(0,0,0);
+                for (size_t i = 0; i < l3.size(); ++i)
+                    n = n + cross(l3[i], l3[(i+1) % l3.size()]);
+                areaXYZ += length(n) * 0.5;
+                loops3d.push_back(l3);
+            }
+            const double ref = std::max(areaXYZ, 1e-9);
+            if (areaUV < 0.75 * ref || areaUV > 1.5 * ref) {
+                const bool flip3 = fa.size() >= 4 && ext::lower(fa[3]).find('f') != std::string::npos;
+                std::map<int, Vec3>::const_iterator c3 = faceColors.find(faceId);
+                const bool has3 = c3 != faceColors.end();
+                const int add3 = emitFaceTriangles3D(loops3d, faceXf, flip3, has3,
+                                                    has3 ? c3->second : Vec3(1,1,1),
+                                                    mesh, colors, usedColor);
+                if (std::getenv("STEP_DEBUG"))
+                    std::fprintf(stderr, "STEP_DEBUG face %d: B 样条退化，三维兜底 areaUV=%.4f areaXYZ=%.4f → %d 面\n",
+                                 faceId, areaUV, areaXYZ, add3);
+                if (add3 > 0) { triCount += add3; ++faceCount; continue; }
+            }
         }
 
         // 圆柱侧面在参数域是矩形（整圆边 + 缝边），UV 耳切容易退化成 0/3 面。
@@ -1943,6 +2562,15 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
         for (size_t i = 0; i < loops.size(); ++i) {
             double a = std::fabs(signedArea(loops[i]));
             if (a > outerArea) { outerArea = a; outer = i; }
+        }
+        if (std::getenv("STEP_DEBUG") && surf.kind == 5) {
+            std::fprintf(stderr, "STEP_DEBUG bsface %d: loops=%d 域 u[%.4f,%.4f] v[%.4f,%.4f] 网 %dx%d deg %d,%d",
+                         faceId, (int)loops.size(), surf.u0, surf.u1, surf.v0, surf.v1,
+                         surf.nU, surf.nV, surf.degU, surf.degV);
+            for (size_t i = 0; i < loops.size(); ++i)
+                std::fprintf(stderr, " [L%d n=%d area=%.4g]", (int)i, (int)loops[i].size(),
+                             signedArea(loops[i]));
+            std::fprintf(stderr, "\n");
         }
         if (outerArea < 1e-12) {
             if (std::getenv("STEP_DEBUG"))

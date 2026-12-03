@@ -1132,6 +1132,24 @@ int main() {
             } else ok(false, "反转 SRR 装配加载失败: "+re2);
         }
 
+        // B 样条曲面：同一块 10x10 方片，分别用 SolidWorks 的简单实体（13 参数）
+        // 和 AP214 的复杂实体（度数/节点/权重分三块）写，两条解析路径都要走通。
+        {
+            Mesh bsm; std::string bse;
+            const bool okBs = loadMeshAuto("step_bspline.step", bsm, &bse);
+            ok(okBs, "B 样条曲面夹具加载成功（简单实体 + 复杂实体）");
+            if (okBs) {
+                Vec3 blo, bhi; meshBounds(bsm, blo, bhi);
+                std::printf("    B 样条夹具 面数=%zu 尺寸 %.2f x %.2f x %.2f 警告=[%s]\n",
+                            bsm.triCount(), bhi.x-blo.x, bhi.y-bhi.y, bhi.z-blo.z,
+                            lastLoadWarning().c_str());
+                ok(lastLoadWarning().empty(), "两种 B 样条写法都解析成功（无丢面警告）");
+                ok(std::fabs((bhi.x-blo.x)-30.0f)<0.1f && std::fabs((bhi.y-blo.y)-10.0f)<0.1f,
+                   "B 样条曲面的控制点/节点映射正确（方片 30x10mm）");
+                ok(bsm.triCount() == 4, "两个 B 样条面各三角化为 2 个三角形");
+            } else std::printf("    B 样条夹具加载失败: %s\n", bse.c_str());
+        }
+
         // 真实文件回归：SolidWorks 2019 导出的装配体（英寸单位 + 完全没有 PCURVE +
         // 6 个铆钉实例）。手写夹具证不了这些，只有真文件能。
         // 夹具约 1.2MB 且属第三方设计，不随仓库提交；用 tools/fetch_real_samples.py 下载。
@@ -1153,11 +1171,48 @@ int main() {
                        "装配体总高约 306mm（变换已应用，不是未装配的 362mm）");
                     // 同一零件 6 个实例必须各出一份几何
                     ok(swm.triCount() > 15000, "6 个实例都展开（>15000 三角形）");
-                    ok(lastLoadWarning().find("未导入")!=std::string::npos,
-                       "不支持的 B 样条曲面仍然如实报数");
+                    // B 样条曲面（SW 写简单实体 13 参数形式）已支持：不应再有丢面
+                    ok(lastLoadWarning().empty(),
+                       "SW 的 B 样条曲面已导入，不再有丢面警告");
                 } else std::printf("    真实装配体加载失败: %s\n", swe.c_str());
             } else {
                 std::printf("    [跳过] 未找到 sw_wobble.step，可运行 tools/fetch_real_samples.py\n");
+            }
+        }
+
+        // 真实文件回归 ②：Ultimaker 2+ 的 1159-D（SolidWorks 2015，毫米）。
+        // 它的 12 张 B 样条面写成 AP214 复杂实体（度数在 B_SPLINE_SURFACE、
+        // 节点在 _WITH_KNOTS、权重在 RATIONAL_B_SPLINE_SURFACE），且都是「秩 1」
+        // 的窄条带 —— 参数域反投影有无穷多解，必须走三维兜底才正确。
+        {
+            std::ifstream probe("um_1159.step");
+            if (probe.good()) {
+                probe.close();
+                Mesh um; std::string ume;
+                const bool okUm = loadMeshAuto("um_1159.step", um, &ume);
+                ok(okUm, "真实 SW 复杂实体 B 样条文件能打开");
+                if (okUm) {
+                    Vec3 lo,hi; meshBounds(um,lo,hi);
+                    std::printf("    1159-D 面数=%zu 尺寸 %.2f x %.2f x %.2f mm\n",
+                                um.triCount(), hi.x-lo.x, hi.y-lo.y, hi.z-lo.z);
+                    ok(lastLoadWarning().empty(),
+                       "AP214 复杂实体 B 样条全部导入（无丢面警告）");
+                    ok(std::fabs((hi.z-lo.z)-320.0f) < 1.5f, "1159-D 总高 320mm（单位与几何正确）");
+                    ok(um.triCount() > 250000, "1159-D 三角形 > 25 万（细长螺纹面已展开）");
+                    // 体积：缺 12 张肋面时约 90484，补全后约 95865 mm³
+                    double vol = 0.0;
+                    for (size_t i = 0; i + 2 < um.idx.size(); i += 3) {
+                        const Vec3& a = um.pos[um.idx[i]];
+                        const Vec3& b = um.pos[um.idx[i+1]];
+                        const Vec3& c = um.pos[um.idx[i+2]];
+                        vol += dot(a, cross(b, c)) / 6.0;
+                    }
+                    std::printf("    1159-D 有符号体积 = %.1f mm³\n", vol);
+                    ok(vol > 94000.0 && vol < 98000.0,
+                       "1159-D 体积约 95865mm³（12 张肋面贡献约 5400mm³）");
+                } else std::printf("    1159-D 加载失败: %s\n", ume.c_str());
+            } else {
+                std::printf("    [跳过] 未找到 um_1159.step，可运行 tools/fetch_real_samples.py\n");
             }
         }
 
