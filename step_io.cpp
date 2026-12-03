@@ -1739,7 +1739,7 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
     if (asmInfo.inferred > 0 && asmInfo.applied > 0) {
         char buf[256];
         std::snprintf(buf, sizeof(buf),
-                      "STEP 有 %d 处装配方向按默认顺序推断（缺少 NAUO 产品结构）", asmInfo.inferred);
+                      "STEP 有 %d 处装配方向按默认顺序推断（缺少 NAUO 或与 rep 归属不一致）", asmInfo.inferred);
         appendStepWarning(buf);
     }
 
