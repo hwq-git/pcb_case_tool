@@ -70,7 +70,13 @@ def run_formats(exe):
         m = re.search(key + r"=([a-z,]+)", text)
         if m:
             info[key] = m.group(1).split(",")
-    return info or None
+    if not info:
+        # 最常见原因：exe 找不到 UCRT64 运行时 DLL（Windows 错误 0xc0000135），
+        # 此时进程被系统直接终止，stdout 为空。把 rc 与输出打出来，避免只看到“输出不完整”。
+        sys.stderr.write("[check_docs] 无法运行 %s --formats（rc=%s）\n%s\n"
+                         % (exe, out.returncode, text[-800:] or "<无输出>"))
+        return None
+    return info
 
 
 def main():

@@ -48,7 +48,11 @@ jobs:
 
       - name: Docs consistency
         shell: pwsh
-        run: python tools/check_docs.py --exe build/pcb_case.exe
+        # exe 依赖 UCRT64 运行时（glfw3/glew/zlib/libstdc++ 等），
+        # pwsh 默认 PATH 不含 C:\msys64\ucrt64\bin，不补会直接 0xc0000135。
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+          python tools/check_docs.py --exe build/pcb_case.exe
 
       - name: Upload logs
         if: always()
