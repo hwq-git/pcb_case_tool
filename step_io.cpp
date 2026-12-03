@@ -18,6 +18,11 @@
 static std::string gStepWarning;
 std::string stepLoadWarning() { return gStepWarning; }
 
+static void appendStepWarning(const std::string& msg) {
+    if (msg.empty()) return;
+    gStepWarning = gStepWarning.empty() ? msg : (gStepWarning + "；" + msg);
+}
+
 // 解析 STEP 的长度单位，返回换算到 mm 的系数。
 // 只认 LENGTH_UNIT 语义的 SI_UNIT(x,.METRE.) 与 CONVERSION_BASED_UNIT('INCH'...)。
 static double stepUnitToMM(const std::string& text) {
@@ -1146,6 +1151,285 @@ static std::map<int, Vec3> buildFaceColors(const EntityMap& em) {
     return r;
 }
 
+// ---------------- 装配：representation 层级 + ITEM_DEFINED_TRANSFORMATION ----------------
+//
+// 方向约定与 OCCT STEPControl_ActorRead 一致：
+//   ItemDefinedTransformation(item1, item2) 里 item1 位于父/装配坐标系、item2 位于子/零件
+//   坐标系，子→父的刚体变换是 P1 * P2^-1；默认 rep_1 是子件、rep_2 是父件。
+//   若 NAUO 显示 rep_1 其实是父件（OCCT 的 SRRReversed），则取上式的逆。
+//   父/子不靠参数顺序猜：优先 CDSR → PRODUCT_DEFINITION_SHAPE → NAUO 判定，
+//   缺失时才退回默认顺序，并计入 inferred 由上层提示，避免「看起来对其实错了」。
+
+static Vec3 xformPoint(const Mat4& m, const Vec3& p) {
+    return Vec3(m.m[0]*p.x + m.m[4]*p.y + m.m[8]*p.z  + m.m[12],
+                m.m[1]*p.x + m.m[5]*p.y + m.m[9]*p.z  + m.m[13],
+                m.m[2]*p.x + m.m[6]*p.y + m.m[10]*p.z + m.m[14]);
+}
+
+// 刚体变换求逆：R^T，平移取 -R^T * t（不做法向/尺度修正，装配只有刚体）。
+static Mat4 rigidInverse(const Mat4& t) {
+    Mat4 r;
+    r.m[0]=t.m[0]; r.m[1]=t.m[4]; r.m[2]=t.m[8];
+    r.m[4]=t.m[1]; r.m[5]=t.m[5]; r.m[6]=t.m[9];
+    r.m[8]=t.m[2]; r.m[9]=t.m[6]; r.m[10]=t.m[10];
+    const Vec3 tr(t.m[12], t.m[13], t.m[14]);
+    r.m[12] = -(r.m[0]*tr.x + r.m[4]*tr.y + r.m[8]*tr.z);
+    r.m[13] = -(r.m[1]*tr.x + r.m[5]*tr.y + r.m[9]*tr.z);
+    r.m[14] = -(r.m[2]*tr.x + r.m[6]*tr.y + r.m[10]*tr.z);
+    r.m[3]=r.m[7]=r.m[11]=0.0f; r.m[15]=1.0f;
+    return r;
+}
+
+static bool axis2PlacementMat(const EntityMap& em, int id, Mat4& out) {
+    const StepEntity* e = getEntity(em, id);
+    if (!e) return false;
+    std::vector<std::string> a = splitArgs(e->args);
+    if (a.size() < 2 || parseRef(a[1]) <= 0) return false;
+    Vec3 o;
+    if (!point3(em, parseRef(a[1]), o)) return false;
+    Vec3 z(0,0,1), x(1,0,0);
+    if (a.size() >= 3 && parseRef(a[2]) > 0) direction3(em, parseRef(a[2]), z);
+    if (a.size() >= 4 && parseRef(a[3]) > 0) direction3(em, parseRef(a[3]), x);
+    z = normalize(z);
+    x = x - z * dot(x, z);
+    if (length(x) < 1e-6f) {                     // ref_direction 与 axis 平行时另取正交轴
+        const Vec3 t = (std::fabs(z.x) < 0.9f) ? Vec3(1,0,0) : Vec3(0,1,0);
+        x = normalize(cross(t, z));
+    } else {
+        x = normalize(x);
+    }
+    const Vec3 y = cross(z, x);
+    out.identity();
+    out.m[0]=x.x; out.m[1]=x.y; out.m[2]=x.z;
+    out.m[4]=y.x; out.m[5]=y.y; out.m[6]=y.z;
+    out.m[8]=z.x; out.m[9]=z.y; out.m[10]=z.z;
+    out.m[12]=o.x; out.m[13]=o.y; out.m[14]=o.z;
+    return true;
+}
+
+// ITEM_DEFINED_TRANSFORMATION 或复杂实例里的同名子实体；返回子→父变换。
+// 其它算子（CARTESIAN_TRANSFORMATION_OPERATOR_3D 等）不猜，交给调用方记为 unresolved。
+static bool itemTransformMat(const EntityMap& em, int xfId, Mat4& out) {
+    const StepEntity* e = getEntity(em, xfId);
+    if (!e) return false;
+    std::string args = e->args;
+    if (e->name == "__COMPLEX__") {
+        if (!subEntityArgs(e->args, "ITEM_DEFINED_TRANSFORMATION", args)) return false;
+    } else if (e->name != "ITEM_DEFINED_TRANSFORMATION") {
+        return false;
+    }
+    std::vector<std::string> a = splitArgs(args);
+    if (a.size() < 4) return false;
+    Mat4 p1, p2;
+    if (!axis2PlacementMat(em, parseRef(a[2]), p1)) return false;
+    if (!axis2PlacementMat(em, parseRef(a[3]), p2)) return false;
+    out = p1 * rigidInverse(p2);                 // item1=父, item2=子
+    return true;
+}
+
+// 解析 REPRESENTATION_RELATIONSHIP(_WITH_TRANSFORMATION)，简单实例与复杂实例都覆盖。
+static bool repRelationship(const StepEntity& e, int& rep1, int& rep2, int& xfId, bool& hasXf) {
+    std::string rr, rrt;
+    if (e.name == "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION") {
+        std::vector<std::string> a = splitArgs(e.args);
+        if (a.size() < 5) return false;
+        rep1 = parseRef(a[2]); rep2 = parseRef(a[3]); xfId = parseRef(a[4]); hasXf = true;
+        return true;
+    }
+    if (e.name != "__COMPLEX__") return false;
+    if (!subEntityArgs(e.args, "REPRESENTATION_RELATIONSHIP", rr)) return false;
+    std::vector<std::string> a = splitArgs(rr);
+    if (a.size() < 4) return false;
+    rep1 = parseRef(a[2]); rep2 = parseRef(a[3]);
+    hasXf = subEntityArgs(e.args, "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION", rrt);
+    xfId = 0;
+    if (hasXf) {
+        std::vector<std::string> b = splitArgs(rrt);
+        if (!b.empty()) xfId = parseRef(b[0]);
+    }
+    return true;
+}
+
+static void collectShellFaces(const EntityMap& em, int shellId, std::vector<int>& faces) {
+    const StepEntity* sh = getEntity(em, shellId);
+    if (!sh || (sh->name != "CLOSED_SHELL" && sh->name != "OPEN_SHELL")) return;
+    std::vector<std::string> a = splitArgs(sh->args);
+    if (a.size() < 2) return;
+    collectRefs(a[1], faces);
+}
+
+static void collectRepFaces(const EntityMap& em, int repId, std::vector<int>& faces) {
+    const StepEntity* r = getEntity(em, repId);
+    if (!r) return;
+    std::vector<std::string> a = splitArgs(r->args);
+    if (a.size() < 2) return;
+    std::vector<int> items;
+    collectRefs(a[1], items);
+    for (size_t i = 0; i < items.size(); ++i) {
+        const StepEntity* it = getEntity(em, items[i]);
+        if (!it) continue;
+        if (it->name == "ADVANCED_FACE") { faces.push_back(items[i]); continue; }
+        if (it->name == "MANIFOLD_SOLID_BREP" || it->name == "FACETED_BREP") {
+            std::vector<std::string> sa = splitArgs(it->args);
+            if (sa.size() >= 2) collectShellFaces(em, parseRef(sa[1]), faces);
+        } else if (it->name == "BREP_WITH_VOIDS") {
+            std::vector<std::string> sa = splitArgs(it->args);
+            if (sa.size() >= 2) collectShellFaces(em, parseRef(sa[1]), faces);
+            if (sa.size() >= 3) {
+                std::vector<int> voids;
+                collectRefs(sa[2], voids);
+                for (size_t k = 0; k < voids.size(); ++k) collectShellFaces(em, voids[k], faces);
+            }
+        }
+    }
+}
+
+struct StepRepEdge { int parent; int child; Mat4 m; };
+
+struct StepAssemblyInfo {
+    std::map<int, Mat4> faceXform;   // faceId -> 子→根 的累计变换
+    int applied;                     // 成功应用的装配关系数
+    int inferred;                    // 缺少 NAUO、按默认 rep 顺序推断的关系数
+    int unresolved;                  // 关系存在但算子/placement 无法解析
+    int sharedFaces;                 // 同一面被多个 rep 引用（实例化未展开）
+    int mappedItems;                 // MAPPED_ITEM 数量
+    StepAssemblyInfo() : applied(0), inferred(0), unresolved(0), sharedFaces(0), mappedItems(0) {}
+};
+
+static StepAssemblyInfo resolveAssembly(const EntityMap& em) {
+    StepAssemblyInfo as;
+
+    // 1) rep -> faces
+    std::map<int, std::vector<int> > repFaces;
+    for (EntityMap::const_iterator it = em.begin(); it != em.end(); ++it) {
+        const std::string& n = it->second.name;
+        if (n != "ADVANCED_BREP_SHAPE_REPRESENTATION" &&
+            n != "MANIFOLD_SURFACE_SHAPE_REPRESENTATION" &&
+            n != "FACETED_BREP_SHAPE_REPRESENTATION" &&
+            n != "SHAPE_REPRESENTATION") continue;
+        std::vector<int> faces;
+        collectRepFaces(em, it->first, faces);
+        if (!faces.empty()) repFaces[it->first] = faces;
+    }
+    // 单独记 face -> rep（同一面出现在多个 rep 说明有实例化，当前只能取第一个）
+    std::map<int, int> faceRep;
+    for (std::map<int, std::vector<int> >::const_iterator rf = repFaces.begin(); rf != repFaces.end(); ++rf) {
+        for (size_t i = 0; i < rf->second.size(); ++i) {
+            std::map<int, int>::iterator p = faceRep.find(rf->second[i]);
+            if (p == faceRep.end()) faceRep[rf->second[i]] = rf->first;
+            else if (p->second != rf->first) ++as.sharedFaces;
+        }
+    }
+
+    // 2) rep -> product_definition：SHAPE_DEFINITION_REPRESENTATION(pds, rep)
+    std::map<int, int> pdsToDef, repToDef;
+    for (EntityMap::const_iterator it = em.begin(); it != em.end(); ++it) {
+        if (it->second.name != "PRODUCT_DEFINITION_SHAPE") continue;
+        std::vector<std::string> a = splitArgs(it->second.args);
+        if (a.size() >= 3 && parseRef(a[2]) > 0) pdsToDef[it->first] = parseRef(a[2]);
+    }
+    for (EntityMap::const_iterator it = em.begin(); it != em.end(); ++it) {
+        if (it->second.name != "SHAPE_DEFINITION_REPRESENTATION") continue;
+        std::vector<std::string> a = splitArgs(it->second.args);
+        if (a.size() < 2) continue;
+        const int pds = parseRef(a[0]), rep = parseRef(a[1]);
+        std::map<int, int>::const_iterator pd = pdsToDef.find(pds);
+        if (pd != pdsToDef.end() && rep > 0) repToDef[rep] = pd->second;
+    }
+
+    // 3) CDSR -> (父 PD, 子 PD)：CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(rr, pds)
+    //    pds -> PRODUCT_DEFINITION_SHAPE -> NEXT_ASSEMBLY_USAGE_OCCURRENCE
+    //    NAUO 属性顺序：id, name, description, relating(父), related(子), reference_designator
+    std::map<int, std::pair<int, int> > rrToPds;
+    for (EntityMap::const_iterator it = em.begin(); it != em.end(); ++it) {
+        if (it->second.name != "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION") continue;
+        std::vector<std::string> a = splitArgs(it->second.args);
+        if (a.size() < 2) continue;
+        const int rr = parseRef(a[0]), pds = parseRef(a[1]);
+        std::map<int, int>::const_iterator pd = pdsToDef.find(pds);
+        if (pd == pdsToDef.end()) continue;
+        const StepEntity* nauo = getEntity(em, pd->second);
+        if (!nauo || nauo->name != "NEXT_ASSEMBLY_USAGE_OCCURRENCE") continue;
+        std::vector<std::string> na = splitArgs(nauo->args);
+        if (na.size() < 5) continue;
+        const int parentPd = parseRef(na[3]), childPd = parseRef(na[4]);
+        if (parentPd > 0 && childPd > 0) rrToPds[rr] = std::make_pair(parentPd, childPd);
+    }
+
+    // 4) 关系 -> 边
+    std::vector<StepRepEdge> edges;
+    for (EntityMap::const_iterator it = em.begin(); it != em.end(); ++it) {
+        if (it->second.name == "MAPPED_ITEM") { ++as.mappedItems; continue; }
+        int r1 = 0, r2 = 0, xf = 0;
+        bool hasXf = false;
+        if (!repRelationship(it->second, r1, r2, xf, hasXf)) continue;
+        if (!hasXf) continue;                     // 同零件 shape rep ↔ brep rep 的无变换关联
+        Mat4 m;
+        if (r1 <= 0 || r2 <= 0 || !itemTransformMat(em, xf, m)) { ++as.unresolved; continue; }
+        int parentRep = r2, childRep = r1;        // 默认：rep_1=子, rep_2=父
+        std::map<int, std::pair<int, int> >::const_iterator rp = rrToPds.find(it->first);
+        if (rp != rrToPds.end()) {
+            const int parentPd = rp->second.first, childPd = rp->second.second;
+            std::map<int, int>::const_iterator d1 = repToDef.find(r1), d2 = repToDef.find(r2);
+            const bool r1Child  = d1 != repToDef.end() && d1->second == childPd;
+            const bool r2Parent = d2 != repToDef.end() && d2->second == parentPd;
+            const bool r1Parent = d1 != repToDef.end() && d1->second == parentPd;
+            const bool r2Child  = d2 != repToDef.end() && d2->second == childPd;
+            if (r1Parent && r2Child) {            // 与默认相反，取逆（OCCT 的 SRRReversed）
+                parentRep = r1; childRep = r2;
+                m = rigidInverse(m);
+            } else if (!(r1Child && r2Parent)) {
+                ++as.inferred;                    // NAUO 在，但对不上 rep 归属：退回默认
+            }
+        } else {
+            ++as.inferred;
+        }
+        StepRepEdge e; e.parent = parentRep; e.child = childRep; e.m = m;
+        edges.push_back(e);
+    }
+
+    // 5) 从根（只做父、不做子）向下累乘；根自身为单位阵
+    std::map<int, std::vector<const StepRepEdge*> > children;
+    std::set<int> isChild, allReps;
+    for (size_t i = 0; i < edges.size(); ++i) {
+        children[edges[i].parent].push_back(&edges[i]);
+        isChild.insert(edges[i].child);
+        allReps.insert(edges[i].parent);
+        allReps.insert(edges[i].child);
+    }
+    std::map<int, Mat4> accum;
+    for (std::set<int>::const_iterator it = allReps.begin(); it != allReps.end(); ++it)
+        if (!isChild.count(*it)) accum[*it] = Mat4();
+    if (accum.empty() && !allReps.empty()) accum[*allReps.begin()] = Mat4();   // 全是子：图有环，取一个当根
+
+    std::vector<int> stack;
+    for (std::map<int, Mat4>::const_iterator it = accum.begin(); it != accum.end(); ++it)
+        stack.push_back(it->first);
+    std::set<int> visited;
+    for (std::map<int, Mat4>::const_iterator it = accum.begin(); it != accum.end(); ++it)
+        visited.insert(it->first);
+    while (!stack.empty()) {
+        const int rep = stack.back(); stack.pop_back();
+        std::map<int, std::vector<const StepRepEdge*> >::const_iterator ch = children.find(rep);
+        if (ch == children.end()) continue;
+        for (size_t i = 0; i < ch->second.size(); ++i) {
+            const StepRepEdge& e = *ch->second[i];
+            if (visited.count(e.child)) continue;                 // 环保护
+            accum[e.child] = accum[rep] * e.m;                    // 父累计 * 子→父
+            visited.insert(e.child);
+            stack.push_back(e.child);
+            ++as.applied;
+        }
+    }
+
+    // 6) face -> 累计变换
+    for (std::map<int, int>::const_iterator fr = faceRep.begin(); fr != faceRep.end(); ++fr) {
+        std::map<int, Mat4>::const_iterator x = accum.find(fr->second);
+        as.faceXform[fr->first] = (x == accum.end()) ? Mat4() : x->second;
+    }
+    return as;
+}
+
 static bool degenerate3(const Vec3& a, const Vec3& b, const Vec3& c) {
     float e1 = length(b-a), e2 = length(c-a);
     float scale = std::max(1.0f, std::max(e1, e2));
@@ -1188,6 +1472,11 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
 
     const std::map<int, Vec3> faceColors = buildFaceColors(em);
     const CurveCache curveCache = buildCurveCache(em);
+    const StepAssemblyInfo asmInfo = resolveAssembly(em);
+    if (std::getenv("STEP_DEBUG"))
+        std::fprintf(stderr, "STEP_DEBUG assembly applied=%d inferred=%d unresolved=%d shared=%d mapped=%d\n",
+                     asmInfo.applied, asmInfo.inferred, asmInfo.unresolved,
+                     asmInfo.sharedFaces, asmInfo.mappedItems);
     Mesh mesh;
     std::vector<Vec3> colors;
     size_t faceCount = 0, triCount = 0;
@@ -1197,6 +1486,9 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
         if (it->second.name != "ADVANCED_FACE") continue;
         if (faceCount >= MAX_FACES || triCount >= MAX_TRIANGLES) break;
         const int faceId = it->first;
+        Mat4 faceXf;                       // 默认单位阵（非装配或未归属任何 rep）
+        std::map<int, Mat4>::const_iterator fxIt = asmInfo.faceXform.find(faceId);
+        if (fxIt != asmInfo.faceXform.end()) faceXf = fxIt->second;
         std::vector<std::string> fa = splitArgs(it->second.args);
         if (fa.size() < 3) continue;
         int surfaceId = parseRef(fa[2]);
@@ -1245,7 +1537,9 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
                     if (flip3) std::swap(b1, c);
                     if (degenerate3(best[a], best[b1], best[c])) continue;
                     uint32_t base = (uint32_t)mesh.pos.size();
-                    mesh.pos.push_back(best[a]); mesh.pos.push_back(best[b1]); mesh.pos.push_back(best[c]);
+                    mesh.pos.push_back(xformPoint(faceXf, best[a]));
+                    mesh.pos.push_back(xformPoint(faceXf, best[b1]));
+                    mesh.pos.push_back(xformPoint(faceXf, best[c]));
                     mesh.idx.push_back(base); mesh.idx.push_back(base+1); mesh.idx.push_back(base+2);
                     colors.push_back(col); colors.push_back(col); colors.push_back(col);
                     if (hasC) usedColor = true;
@@ -1391,9 +1685,9 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
             if (std::fabs(area2) < 1e-12) continue;   // 桥接产生的退化三角形
             if (area2 < 0) std::swap(i1, i2);
             if (flip) std::swap(i1, i2);
-            Vec3 p0 = surfacePoint(surf, poly[i0]);
-            Vec3 p1 = surfacePoint(surf, poly[i1]);
-            Vec3 p2 = surfacePoint(surf, poly[i2]);
+            Vec3 p0 = xformPoint(faceXf, surfacePoint(surf, poly[i0]));
+            Vec3 p1 = xformPoint(faceXf, surfacePoint(surf, poly[i1]));
+            Vec3 p2 = xformPoint(faceXf, surfacePoint(surf, poly[i2]));
             if (degenerate3(p0, p1, p2)) continue;
             faceVol += dot(p0, cross(p1, p2)) / 6.0;
             if (mesh.pos.size() > 0xFFFFFFFFull - 3) break;
@@ -1423,20 +1717,30 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
         for (size_t i = 0; i < mesh.pos.size(); ++i) mesh.pos[i] = mesh.pos[i] * (float)unitScale;
     }
 
-    // 装配体：目前按各零件自身坐标合并，不叠加 ITEM_DEFINED_TRANSFORMATION，
-    // 必须明确告知，避免用户以为零件位置正确。
-    int nTransforms = 0;
-    for (EntityMap::const_iterator it = em.begin(); it != em.end(); ++it) {
-        if (it->second.name == "ITEM_DEFINED_TRANSFORMATION") ++nTransforms;
-        else if (it->second.name == "__COMPLEX__" &&
-                 it->second.args.find("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION") != std::string::npos)
-            ++nTransforms;
-    }
-    if (nTransforms > 0) {
+    // 装配：能应用就应用；应用不了的必须说清楚，不能假装位置正确
+    if (asmInfo.mappedItems > 0) {
         char buf[256];
         std::snprintf(buf, sizeof(buf),
-                      "STEP 为装配体（%d 处装配变换），当前按各零件原始坐标合并，相对位置未应用", nTransforms);
-        gStepWarning = gStepWarning.empty() ? std::string(buf) : (gStepWarning + "；" + buf);
+                      "STEP 有 %d 个 MAPPED_ITEM 实例未展开（同一零件多处引用只会显示一次）", asmInfo.mappedItems);
+        appendStepWarning(buf);
+    }
+    if (asmInfo.unresolved > 0) {
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+                      "STEP 有 %d 处装配变换无法解析（非 ITEM_DEFINED_TRANSFORMATION 或缺少 placement），相对位置未应用",
+                      asmInfo.unresolved);
+        appendStepWarning(buf);
+    }
+    if (asmInfo.sharedFaces > 0) {
+        char buf[256];
+        std::snprintf(buf, sizeof(buf), "STEP 有 %d 个面被多个表示共用，实例化未展开", asmInfo.sharedFaces);
+        appendStepWarning(buf);
+    }
+    if (asmInfo.inferred > 0 && asmInfo.applied > 0) {
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+                      "STEP 有 %d 处装配方向按默认顺序推断（缺少 NAUO 产品结构）", asmInfo.inferred);
+        appendStepWarning(buf);
     }
 
     // 部分成功不能再静默：明确告诉用户丢了多少面、为什么丢
@@ -1446,7 +1750,7 @@ bool loadSTEP(const std::string& path, Mesh& out, std::string* err) {
         std::snprintf(buf, sizeof(buf),
                       "STEP 有 %d 个面未导入（曲面不支持 %d / 无边界 %d / 环解析失败 %d），模型不完整",
                       skippedTotal, skippedSurface, skippedBound, skippedLoop);
-        gStepWarning = buf;
+        appendStepWarning(buf);
     }
 
     if (mesh.pos.empty()) {

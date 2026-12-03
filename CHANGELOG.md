@@ -5,6 +5,18 @@
 
 ---
 
+## 本轮：STEP 装配变换 + CI 实跑（2026-12-03）
+
+| 类别 | 改动 |
+|---|---|
+| STEP 装配 | 应用 `ITEM_DEFINED_TRANSFORMATION`（子→父 = P1·P2⁻¹）；按 CDSR→PDS→NAUO 判定父子，rep 顺序反转时取逆；多级按 rep 图累乘并带环保护 |
+| 诚实边界 | `CARTESIAN_TRANSFORMATION_OPERATOR_3D` 与 `MAPPED_ITEM` 计数后提示；缺 NAUO 时提示方向为推断 |
+| 夹具 | 新增 `ext_assembly.step` / `ext_assembly_plain.step` / `ext_assembly_rev.step` |
+| CI | 文档校验步骤补 UCRT64 DLL 路径；脚本内强制 UTF-8 输出，修掉 Windows 终端打印中文崩溃 |
+| 验证 | 自检 **230 / 230**；GitHub Actions 构建 + 双自检通过；GUI 实拍 `gui_shots_assembly/` |
+
+---
+
 ## 本轮：宣称-实现对齐 + 产品化（2026-12-03）
 
 **范围**：审计发现的 4 个 P0 与切片/几何/格式健壮性问题全部修复，并补上连接器开口库、原始坐标导出与 CI。

@@ -123,7 +123,7 @@ cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF  # 降�
 | 项 | 实现 | 验证 |
 |---|---|---|
 | 窗口内状态栏 / 文字提示 | `hud.h/cpp`：GDI 把中文画进 32bpp DIB，上传为 GL 纹理，屏幕空间 quad 叠加；顶部信息条 + 底部最近 4 条消息（按级别着色）+ H 帮助面板 | GUI 实拍：中文清晰、无乱码、无上下翻转；导出/加载/切换消息逐条可见 |
-| 顶盖 / 底盒分件导出 | `buildCaseParts(cfg, base, lid)`：`buildCase()` = 二者合并；`Shift+S` → `case_bottom.stl` + `case_lid.stl`，`Shift+E` 导出 OBJ | 实拍消息：644 + 12 三角形；自检「整体 = 底盒 + 顶盖」11 份配置全过 |
+| 顶盖 / 底盒分件导出 | `buildCaseParts(cfg, base, lid)`：`buildCase()` = 二者合并；`Shift+S` → `case_bottom.stl` + `case_lid.stl`，`Shift+E` 导出 OBJ | 实拍消息：704 + 12 三角形；自检「整体 = 底盒 + 顶盖」11 份配置全过 |
 | 圆形 / 异形开孔 | `round_cutout` / `ellipse_cutout` / `poly_cutout` / `round_slot` / `ellipse_slot` / `poly_slot`；统一 `Profile` 轮廓 + 条带化带斜面六面体，**没有引入 CSG** | 自检用射线证明孔中心贯通、非开孔区实心、存在倾斜孔壁；实拍圆孔/三角孔/六边形孔边缘平滑 |
 | 导入模型导出 / 另存 | 查看模式 `S`/`E` 导出 `model_export.*`，用**未简化的原始网格**；`Ctrl+S` 调 `GetSaveFileNameW` 自选文件名与格式；`O` 用 `GetOpenFileNameW` 多选 | 实拍 `my_custom_name.obj` 导出成功（首行 `# PCB Case Tool - generated`）；导入模型导出 8 三角形 STL |
 | OBJ 导出 | `saveOBJ`（`v` / `vn` / `f a//a`）+ `saveMeshAuto` 按扩展名分派 | 11 份配置 STL/OBJ 导出回读面数一致；未知扩展名被拒绝 |
@@ -392,6 +392,23 @@ https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2
 **产品化**：`connectors.h/cpp` 内置 8 种连接器面板尺寸（usb_c/usb_a/micro_usb/mini_usb/hdmi/rj45/dc5521/db9），`connector = 型号, 面, u, v` + `connector_tol`；越界与未知型号直接报错。`export_original_coords = 1` 保留导入模型原始坐标。CI 增加 GitHub Actions（UCRT64 构建 + selftest + ImGui 关闭构建 + 文档校验）。
 
 **踩坑**：FBX 父链回溯里为兼容「父子反序写法」而做的反向查找，会在正常文件上把子→父边当成父→子，形成环并累乘 32 层（15 → 240）。父链只沿一个方向走，环保护用 visited 集合。
+
+### 3.24 STEP 装配变换（2026-12-03，230 项自检）
+
+**背景**：上一批次只对装配体报警「相对位置未应用」。本轮真正实现变换应用，并把方向判断做成标准路径而不是猜参数顺序。
+
+| 项 | 实现 | 验证 |
+|---|---|---|
+| 变换矩阵 | `ITEM_DEFINED_TRANSFORMATION` → 子→父 = `P1 * P2^-1`（item1 在父坐标系、item2 在子坐标系），与 OCCT `STEPControl_ActorRead` 一致 | `ext_assembly.step` 子件从 0 移到 x=10..11 |
+| 父子判定 | `CDSR → PRODUCT_DEFINITION_SHAPE → NEXT_ASSEMBLY_USAGE_OCCURRENCE`；NAUO 属性顺序 relating(父)=args[3]、related(子)=args[4] | 完整链夹具三向断言 |
+| 顺序反转 | 若 rep_1 实为父件（OCCT 的 SRRReversed），取矩阵逆 | `ext_assembly_rev.step` 仍在 x=10..11 |
+| 缺 NAUO | 按 STEP 默认 `rep_1=零件 / rep_2=装配` 推断，并在 HUD 明确提示「方向是推断的」 | `ext_assembly_plain.step` 断言警告含「推断」 |
+| 多级装配 | rep 图从根（只做父不做子）向下累乘，带环保护 | 由累乘代码覆盖，尚无多级夹具 |
+| 未覆盖 | `CARTESIAN_TRANSFORMATION_OPERATOR_3D`、`MAPPED_ITEM` 计数后提示，不假装成功 | 代码路径 + 警告文案 |
+
+**CI**：首次真实 runner 运行暴露两处问题——① 文档校验步骤在 UCRT64 之外运行 exe 缺少 DLL；② 终端默认 cp1252 编码打印中文抛 `UnicodeEncodeError`。分别用 PATH 注入与 `reconfigure(encoding='utf-8')` 修掉。构建 + 双自检在 Actions 上全绿。
+
+**自检**：226 → 230（装配三项 + 缺 NAUO 警告一项）。
 
 ### 4.1 提过的待办（本轮结清 6/7，详见 3.6）
 

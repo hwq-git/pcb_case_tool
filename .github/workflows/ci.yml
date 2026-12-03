@@ -48,6 +48,8 @@ jobs:
 
       - name: Docs consistency
         shell: pwsh
+        env:
+          PYTHONUTF8: "1"
         # exe 依赖 UCRT64 运行时（glfw3/glew/zlib/libstdc++ 等），
         # pwsh 默认 PATH 不含 C:\msys64\ucrt64\bin，不补会直接 0xc0000135。
         run: |

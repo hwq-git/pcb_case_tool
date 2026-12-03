@@ -1096,22 +1096,40 @@ int main() {
             ok(std::fabs(ihi.x-80.645f)<0.4f, "英制 STEP（INCH）按 25.4 换算到 mm");
         } else ok(false, "英制 STEP 加载失败: "+ie);
 
-        // 装配体目前只合并坐标，必须给出警告而不是假装正确
-        const char* ap="selftest_step_assembly.step";
-        std::ofstream af(saveMeshFile(ap,std::ios::binary));
-        af << "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n"
-           << "#1=(REPRESENTATION_RELATIONSHIP('','',#2,#3)"
-              "REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#4)SHAPE_REPRESENTATION_RELATIONSHIP());\n"
-           << "#2=CARTESIAN_POINT('',(0.,0.,0.));\n"
-           << "#3=CARTESIAN_POINT('',(1.,0.,0.));\n"
-           << "#4=ITEM_DEFINED_TRANSFORMATION('','',#2,#3);\n"
-           << "ENDSEC;\nEND-ISO-10303-21;\n";
-        af.close();
-        Mesh asmMesh; std::string ae;
-        bool okAsm=loadMeshAuto(ap,asmMesh,&ae);
-        ok(!okAsm && lastLoadWarning().find("装配体")!=std::string::npos,
-           "装配 STEP 明确提示相对位置未应用");
-        removeFile(ap);
+        // 装配：ITEM_DEFINED_TRANSFORMATION 必须真的应用，不能只报警
+        {
+            Mesh asmMesh; std::string ae;
+            bool okAsm=loadMeshAuto("ext_assembly.step",asmMesh,&ae);
+            if (okAsm) {
+                Vec3 alo,ahi; meshBounds(asmMesh,alo,ahi);
+                std::printf("    装配 STEP 包围盒 x %.3f..%.3f（期望 10..11）\n", alo.x, ahi.x);
+                ok(std::fabs(alo.x-10.0f)<0.05f && std::fabs(ahi.x-11.0f)<0.05f,
+                   "装配 STEP 应用 ITEM_DEFINED_TRANSFORMATION（子件 +10mm）");
+                ok(lastLoadWarning().find("未应用")==std::string::npos,
+                   "装配变换应用成功时不再报「相对位置未应用」");
+            } else ok(false, "装配 STEP 加载失败: "+ae);
+
+            Mesh plain; std::string pe;
+            bool okPlain=loadMeshAuto("ext_assembly_plain.step",plain,&pe);
+            if (okPlain) {
+                Vec3 plo,phi; meshBounds(plain,plo,phi);
+                ok(std::fabs(plo.x-10.0f)<0.05f,
+                   "无 NAUO 的装配按默认 rep 顺序（rep_1=零件）仍能定位");
+                ok(lastLoadWarning().find("推断")!=std::string::npos,
+                   "缺少 NAUO 产品结构时明确提示装配方向是推断的");
+            } else ok(false, "无 NAUO 装配加载失败: "+pe);
+
+            // rep 顺序反转（rep_1=装配体、rep_2=零件）：靠 NAUO 判向后取逆，
+            // 结果应与正常顺序一致（子件仍在 +10），而不是把装配体当成零件。
+            Mesh rev; std::string re2;
+            bool okRev=loadMeshAuto("ext_assembly_rev.step",rev,&re2);
+            if (okRev) {
+                Vec3 rlo,rhi; meshBounds(rev,rlo,rhi);
+                std::printf("    反转 SRR 包围盒 x %.3f..%.3f（期望 10..11）\n", rlo.x, rhi.x);
+                ok(std::fabs(rlo.x-10.0f)<0.05f && std::fabs(rhi.x-11.0f)<0.05f,
+                   "SRR 父子顺序反转时按 NAUO 取逆，子件位置仍正确");
+            } else ok(false, "反转 SRR 装配加载失败: "+re2);
+        }
 
         // FBX 父链：只取直接父级会得到 x=5，正确应为 10+5
         Mesh nest; std::string nfe;
