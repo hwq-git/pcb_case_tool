@@ -408,9 +408,9 @@ def build_report(ctx):
     for item in ctx["findings"]:
         a("- " + item)
     a("\n## 8. 附件索引\n")
-    a("- `logs/selftest.log`：206 项无头自检原始输出")
+    a("- `logs/selftest.log`：%d 项无头自检原始输出" % ctx["selftest_total"])
     a("- `logs/selftest_noimgui.log`：降级构建自检原始输出")
-    a("- `logs/gui_*.log`：18 个 GUI 场景原始输出")
+    a("- `logs/gui_*.log`：%d 个 GUI 场景原始输出" % len(ctx["gui"]))
     a("- `shots/*.png`：GUI 场景截图")
     a("- `resource.json`：资源采样汇总（JSON）\n")
     return "\n".join(lines)
@@ -474,7 +474,8 @@ def main():
     if sfail:
         findings.append("无头自检存在 %d 个失败项，见 logs/selftest.log。" % sfail)
     else:
-        findings.append("206 项无头自检全绿，覆盖几何绕序、开孔、贴图、切片、蒙皮、STEP、USD 导出与网格处理。")
+        findings.append("%d 项无头自检全绿，覆盖几何绕序、开孔、贴图、切片、蒙皮、STEP、USD 导出与网格处理。"
+                        % (spass + max(sfail, 0)))
     if nrc != 0:
         findings.append("no-ImGui 降级构建未通过或未构建；该模式是硬性保留的备选方案，建议重跑。")
     else:
