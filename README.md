@@ -1,26 +1,55 @@
 # PCB Case Tool
 
-一个轻量级 3D 工具：**查看 3D 文件** + **参数化建模并导出用于 3D 打印**。
-**读取支持 12 种格式**：STL / OBJ / PLY / OFF / glTF(.gltf) / GLB / **FBX / DAE / STEP(STP) / USDZ / USDA / USD / VDB**（FBX / DAE / STEP / VDB 只读导入）；**导出支持 9 种**：前六种 + USDA / USD / USDZ。查看时可显示 glTF 与 OBJ+MTL 的**基础色贴图**，也可把图片文件与模型一起打开作为贴图。
-内置 5 种形状预设：矩形 PCB 外壳、球体、椭球体、键盘按钮、带开孔平板（笔记本 A/B/C/D 面）。
+一个**便携、轻量、面向产线老电脑的 3D 查看器**：解压即用、免安装、零系统依赖，在无独显的老机器上也能稳定流畅运行。
 
-**现成下载**：[GitHub Release v1.0.3](https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.3) 提供 [硬件加速版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.3/pcb_case_tool_gpu_v1.0.3.zip) 与 [软件渲染版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.3/pcb_case_tool_software_v1.0.3.zip) 两个 zip，解压即用（依赖已补全，软件版无需安装 MSYS2）。
+- **给谁用**：产线 / 车间 / 办公的老电脑，直接查看 3D 模型与 PCB 外壳，无需装 CAD 软件或重型运行时。
+- **为什么稳**：无外部依赖、单文件绿色运行，硬件弱时自动走 Mesa llvmpipe 软件渲染（在 i3-2370M + Intel HD 3000 上实测流畅）。
+- **能做什么**：查看 3D 文件（12 种格式）+ 参数化建模并导出用于 3D 打印。
 
-- 窗口内自带状态栏与消息历史，不开控制台也能看到加载结果、报错和导出结果（按 **H** 看窗口内帮助）。
-- 侧壁与平板支持**矩形 / 圆形 / 椭圆 / 凸或星形简单多边形**开孔，不依赖 CSG 库（凹轮廓的凹陷会被填平，见「已知限制」）。
-- 支持多文件拖放并排查看、单个/全部切换、整体或分件导出、另存为自定义文件名。
-- **颜色渲染 / 贴图**：OBJ 顶点色（`v x y z r g b`）与 MTL `Kd` 材质色可直接显示；glTF `baseColorTexture`、OBJ+MTL `map_Kd` 与随模型打开的图片文件会显示为基础色贴图；外壳/板子/模型/网格颜色也能在 ini 里配置，按 **C** 一键切换顶点色（贴图仍保留）。
+## 定位
 
-- **ImGui 参数面板（可选）**：按 **I** 打开，直接改外壳尺寸/形状/颜色并「应用并重建」；`config.ini` + 快捷键方案**始终保留**，编译时可用 `-DPCB_ENABLE_IMGUI=OFF` 关闭。
-- **3D 打印切片**：按 **L** 切出层轮廓并在 3D 视图叠加预览（橙色当前层 / 蓝色相邻层），`,` / `.` 翻层；**P** 导出 FDM 可用的 G-code（外轮廓 + 光栅填充 + 顶底实心 + 挤出量计算），**Shift+P** / **Ctrl+Shift+P** 导出 SVG / DXF 叠层轮廓。切片用**未简化的原始网格**，模型 Y 轴映射为打印机 Z 轴。
-- 纯 C++11；核心逻辑不依赖 UI 库，HUD 用 stb_truetype（vendored）跨平台渲染文字，ImGui 以 vendored 源码形式引入（v1.90.9, MIT），可一键去掉。
-- **跨平台**：Windows / Linux / macOS 均可编译。HUD 文字用 stb_truetype、文件对话框用 tinyfiledialogs（均为 vendored 单文件库，零系统依赖），不再依赖 Windows GDI / comdlg32。Linux 编译由 GitHub Actions（ubuntu-latest）持续验证。
-- 在 i3-2370M + Intel HD 3000 老机器上通过 Mesa llvmpipe 软件渲染流畅运行。
+| 特性 | 说明 |
+|---|---|
+| **便携** | 单目录绿色包，解压即用；依赖已全部随包提供，**无需安装 MSYS2 / 任何运行时** |
+| **轻量** | 硬件加速版仅 ~2.5 MB，软件渲染版 ~55 MB（内含完整 Mesa 渲染链） |
+| **低配可跑** | 无独显 / 远程桌面 / 老核显（OpenGL 3.1 及以下）时，软件渲染版自动用 llvmpipe 兜底 |
+| **跨平台** | Windows / Linux / macOS 均可编译运行；文字渲染与文件对话框用 vendored 单文件库，不依赖系统 GUI 组件 |
+| **稳定** | 244 项无头回归自检每次构建自动跑，失败即中断；Linux 编译由 CI（ubuntu-latest）持续验证 |
+
+## 功能一览
+
+- **查看 3D 文件**：读取 **STL / OBJ / PLY / OFF / glTF(.gltf) / GLB / FBX / DAE / STEP(STP) / USDZ / USDA / USD / VDB** 共 12 种格式（FBX / DAE / STEP / VDB 只读导入）；导出 STL / OBJ / PLY / OFF / glTF / GLB / USDA / USD / USDZ 共 9 种。查看时可显示 glTF 与 OBJ+MTL 的**基础色贴图**，也可把图片文件与模型一起打开作为贴图。
+- **参数化建模**：内置 5 种形状预设——矩形 PCB 外壳、球体、椭球体、键盘按钮、带开孔平板（笔记本 A/B/C/D 面）。
+- **窗口内状态栏**：不开控制台也能看到加载结果、报错和导出结果（按 **H** 看窗口内帮助）。
+- **开孔**：侧壁与平板支持矩形 / 圆形 / 椭圆 / 凸或星形简单多边形开孔，不依赖 CSG 库。
+- **多文件**：支持多文件拖放并排查看、单个/全部切换、整体或分件导出、另存为自定义文件名。
+- **颜色 / 贴图**：OBJ 顶点色与 MTL `Kd` 材质色直接显示；glTF `baseColorTexture`、OBJ+MTL `map_Kd` 与随模型打开的图片显示为基础色贴图。
+- **ImGui 参数面板（可选）**：按 **I** 打开直接改参数；`config.ini` + 快捷键方案始终保留，编译时 `-DPCB_ENABLE_IMGUI=OFF` 可移除。
+- **3D 打印切片**：按 **L** 切出层轮廓叠加预览，**P** 导出 FDM G-code（外轮廓 + 光栅填充 + 顶底实心 + 挤出量），Shift+P / Ctrl+Shift+P 导出 SVG / DXF 叠层轮廓。
+
+## 下载
+
+**现成下载（免安装，解压即用）**：[GitHub Releases](https://github.com/hwq-git/pcb_case_tool/releases) 按平台与渲染方式提供多个包：
+
+| 平台 | 包 | 适用场景 |
+|---|---|---|
+| **Windows** | 硬件加速版（GPU） | 有独显或新核显，走系统 OpenGL 3.3 Core |
+| **Windows** | 软件渲染版（Software） | 无独显 / 远程桌面 / 老机器，内置 Mesa llvmpipe |
+| **Linux** | 单包（x86_64） | 走系统 Mesa，自动选择硬件加速或 llvmpipe 软渲染 |
+
+> 老电脑无独显时，优先用 **Windows 软件渲染版**——它自带完整 Mesa 渲染链，不用装任何东西。
 
 ## 快速开始
 
+### Windows（免安装）
+
+下载对应 zip 解压后，双击 `run_gpu.bat`（硬件加速版）或 `run_software.bat`（软件渲染版）即可。
+不建议直接双击 `pcb_case.exe`：可能选中错误的 OpenGL 后端导致黑屏。
+
+### 从源码编译
+
 ```bash
-# 编译（会自动跑一遍无头回归自检，项数以输出为准）
+# Windows（MSYS2 UCRT64；编译会自动跑无头回归自检）
 ./build_mingw.sh
 
 # 运行（llvmpipe 软件渲染，必须走这个脚本）
@@ -29,12 +58,10 @@
 # 带配置文件启动（内置多种示例）
 ./run.sh config_sphere.ini
 ./run.sh config_round_cutout.ini
-./run.sh my_config.ini
 
 # 直接打开 3D 模型，可一次给多个（路径含中文/空格时用引号）
 ./run.sh "D:/模型/悟空.obj"
-./run.sh a.stl b.obj
-./run.sh model.ply demo.glb config_sphere.ini   # 新格式也可直接打开
+./run.sh a.stl b.obj model.ply
 
 # 不编译 ImGui 面板（ini + 快捷键方案不受影响）
 cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF
@@ -90,7 +117,7 @@ cmake --build build
 ## 典型工作流
 
 1. 用文本编辑器打开 `config.ini`，填入 PCB 尺寸、安装孔、侧面开孔位置（单位 mm）。
-2. 运行 `./run.sh`，按 **F5** 重建，检查外壳是否包住板子、开孔位置对不对（底部消息栏会显示结果）。
+2. 运行查看器，按 **F5** 重建，检查外壳是否包住板子、开孔位置对不对（底部消息栏会显示结果）。
 3. 满意后按 **S** 导出 `case_output.stl`；要分开打印顶盖和底盒就按 **Shift+S**。
 4. 想换文件名或导出 OBJ，按 **Ctrl+S** 在对话框里输入 `my_case.obj` 即可。
 
@@ -294,6 +321,7 @@ selftest.cpp          无头回归自检（纳入构建，含切片/蒙皮/贴�
 gui_capture.py        GUI 实拍脚本（ctypes + GDI，无 PIL，18 个场景）
 full_check.py         全功能 + 资源占用检测，产出 test_reports/<时间戳>/report.md
 tools/fetch_real_samples.py  下载真实 CAD 样本（sw_wobble.step，不入库），自检据此跑真实文件专项
+tools/release.py      一键发布脚本（打包 Windows + 创建 Release，见下）
 demo_model.*          同一模型的 PLY / OFF / glTF / GLB 四份演示文件
 config*.ini           默认配置与各种示例
 TUTORIAL.md           配置预设与建模教程
@@ -301,3 +329,17 @@ CHANGELOG.md          本轮改动变更说明（含 ImGui 源码清单与踩坑
 PROJECT_STATUS.md     完整状态与踩坑记录
 HANDOVER.md           main 分支接手入口摘要（新会话先读）
 ```
+
+## 发布
+
+发版一条命令搞定（自动扫描 DLL 依赖、打包、创建 GitHub Release 并上传）：
+
+```bash
+# 打包 Windows GPU/Software 两版并创建 Release
+python tools/release.py v1.1.0
+
+# 只打包不发布
+python tools/release.py v1.1.0 --dry-run
+```
+
+Linux 二进制由 GitHub Actions 在推送 tag 时自动构建并上传到对应 Release（详见 `.github/workflows/release.yml`）。
