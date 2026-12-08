@@ -85,6 +85,30 @@ python tools/release.py v1.1.0 --no-push    # 不推送代码
 
 > 背景：产线场景常是 U 盘拷贝、多人转发、下载中断，DLL 缺一个就启动黑屏（v1.0.0 即漏打 3 个 MinGW 运行时 DLL 栽的）。校验文件把这类问题在分发环节就拦住。
 
+### 2.5 后端诊断（`--diag`）
+
+新增无头诊断命令，终端用户/产线 IT 跑一下就知道该用哪个包：
+
+```bash
+pcb_case.exe --diag      # 或双击包内 diag.bat
+```
+
+输出本机 OpenGL 的 `VENDOR / RENDERER / VERSION`，并解析版本号判断是否 ≥3.3 Core，给出 `DIAG_ADVICE`（可用硬件加速版 / 请改用软件渲染版）。每个发布包都内置 `diag.bat`（Windows）/`diag.sh`（Linux）。
+
+### 2.6 只读/还原环境适配
+
+产线常有还原卡、无盘工作站、只读 U 盘。改动：
+
+- 新增 `--outdir <目录>` 参数与环境变量 `PCB_CASE_OUTDIR`：所有默认导出文件名（`case_output` / `model_export` / `slice_output` / `panel_export`）都拼上此前缀，指向可写位置。
+- **禁用 `imgui.ini` 自动写盘**：窗口状态无关紧要，且只读目录下写文件会失败；真正的配置是 `config.ini`（F5 热重载），不依赖 imgui.ini。
+
+### 2.7 极简版包（Lite）
+
+`python tools/release.py <版本> --lite` 额外产出**极简版**：关 ImGui 面板 + 软件渲染，面向最老的机器。
+
+- exe 体积 5.4MB → 1.6MB（-71%），省的是 ImGui 源码与面板代码。
+- **如实说明**：zip 总体积几乎不变（软渲染的 Mesa `libLLVM` 才是大头，压缩后 ~45MB）；Lite 的真实收益是**内存/启动开销最小**，而非 zip 更小。
+
 ---
 
 ## 三、验证结果
@@ -94,6 +118,7 @@ python tools/release.py v1.1.0 --no-push    # 不推送代码
 | 244 项无头自检 | Windows | 通过，无回归 |
 | no-ImGui 降级构建 | Windows | 通过 |
 | GUI 实拍（HUD / ImGui 中文） | Windows | 中文正常，无乱码/方块 |
+| `--diag` 诊断 | Windows（llvmpipe） | 正确输出 VENDOR/RENDERER/VERSION，判定 GL33 |
 | 文档一致性校验 | Windows | 17 项通过 |
 | 编译 + 无头自检 | Linux（ubuntu-latest CI） | 全绿 |
 
@@ -109,6 +134,7 @@ v1.1.0 Release 按平台与渲染方式拆分：
 |---|---|---|---|
 | `pcb_case_tool_gpu_v1.1.0.zip` | Windows | 2.5 MB | 系统 OpenGL 3.3 Core |
 | `pcb_case_tool_software_v1.1.0.zip` | Windows | 55 MB | 内置 Mesa llvmpipe |
+| `pcb_case_tool_lite_v1.1.0.zip` | Windows | 55 MB | 极简版：关 ImGui + 软件渲染 |
 | `pcb_case_tool_linux_v1.1.0.tar.gz` | Linux x86_64 | — | CI 自动构建 |
 
 ---

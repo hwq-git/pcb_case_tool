@@ -194,6 +194,15 @@ def write_readme(flavor: str, version: str, notes: str, count) -> str:
             "MinGW C++ 运行时 libgcc_s_seh-1.dll / libstdc++-6.dll / libwinpthread-1.dll。\n"
             "不附 Mesa opengl32.dll，使用系统 OpenGL。"
         )
+    elif flavor == "lite":
+        title = "PCB Case Tool - 极简版（软件渲染 + 无 ImGui 面板） %s" % version
+        intro = "面向最老的产线机器：软件渲染兜底 + 去掉 ImGui 参数面板，体积与内存占用最小。"
+        run_cmd = "双击 run_software.bat；或在 MSYS2 终端执行 ./run.sh。"
+        deps = (
+            "pcb_case.exe（已关 ImGui 面板）、glew32.dll / glfw3.dll / zlib1.dll、\n"
+            "MinGW C++ 运行时、Mesa opengl32.dll 及其全依赖链，\n"
+            "无需安装 MSYS2。参数面板不可用（I 键无效果），ini + 快捷键方案照常。"
+        )
     else:
         title = "PCB Case Tool - 软件渲染版（Mesa llvmpipe） %s" % version
         intro = "内置 Mesa llvmpipe 全依赖链，无独显 / 远程桌面 / 老机器可用。"
@@ -237,21 +246,24 @@ def write_readme(flavor: str, version: str, notes: str, count) -> str:
 
 
 def build_release_dir(flavor: str, version: str, notes: str, count) -> str:
-    """生成发布目录，返回目录路径。"""
+    """生成发布目录，返回目录路径。flavor: gpu / software / lite。"""
     out = os.path.join(PROJECT_ROOT, "release", "pcb_case_tool_%s_%s" % (flavor, version))
     if os.path.exists(out):
         shutil.rmtree(out)
     os.makedirs(out)
 
-    # 1) exe
-    exe_src = os.path.join(PROJECT_ROOT, "pcb_case.exe")
+    # 1) exe（lite 版用精简编译产物）
+    if flavor == "lite":
+        exe_src = os.path.join(PROJECT_ROOT, "pcb_case_lite.exe")
+    else:
+        exe_src = os.path.join(PROJECT_ROOT, "pcb_case.exe")
     if not os.path.exists(exe_src):
-        print("[ERROR] 找不到 pcb_case.exe，请先编译（去掉 --no-build）。", file=sys.stderr)
+        print("[ERROR] 找不到 %s，请先编译（去掉 --no-build / --lite）。" % os.path.basename(exe_src), file=sys.stderr)
         sys.exit(1)
     shutil.copy(exe_src, os.path.join(out, "pcb_case.exe"))
 
-    # 2) DLL 闭包
-    include_mesa = (flavor == "software")
+    # 2) DLL 闭包（lite 走软件渲染，附 Mesa）
+    include_mesa = (flavor in ("software", "lite"))
     dlls = resolve_dll_closure(exe_src, include_mesa)
     for d in dlls:
         shutil.copy(d, os.path.join(out, os.path.basename(d)))
@@ -273,6 +285,11 @@ def build_release_dir(flavor: str, version: str, notes: str, count) -> str:
                     os.path.join(out, "run.sh"))
         shutil.copy(os.path.join(PROJECT_ROOT, "release", "_tpl_run_software.bat"),
                     os.path.join(out, "run_software.bat"))
+    # 诊断脚本（所有版都有）
+    shutil.copy(os.path.join(PROJECT_ROOT, "release", "_tpl_diag.bat"),
+                os.path.join(out, "diag.bat"))
+    shutil.copy(os.path.join(PROJECT_ROOT, "release", "_tpl_diag.sh"),
+                os.path.join(out, "diag.sh"))
 
     # 5) 完整性校验三件套（hashes.sha256 + check.bat + check.sh）
     write_checksums(out)
@@ -488,16 +505,51 @@ def ensure_templates():
                                 './pcb_case.exe "$@"\n',
         "_tpl_run_gpu.bat": "@echo off\r\n"
                             "set GALLIUM_DRIVER=\r\n"
-                            "pcb_case.exe %*\r\n",
+                            "pcb_case.exe %*\r\n"
+                            "if errorlevel 1 (\r\n"
+                            "  echo.\r\n"
+                            "  echo [提示] 启动失败：本机可能不支持 OpenGL 3.3 Core（独显缺失或驱动过旧）。\r\n"
+                            "  echo        请双击 diag.bat 诊断，或改用「软件渲染版」包。\r\n"
+                            "  pause\r\n"
+                            ")\r\n",
         "_tpl_run_software.bat": "@echo off\r\n"
                                  "set GALLIUM_DRIVER=llvmpipe\r\n"
                                  "pcb_case.exe %*\r\n",
+        "_tpl_diag.bat": "@echo off\r\n"
+                         "echo ============================================\r\n"
+                         "echo  PCB Case Tool - OpenGL diagnostics\r\n"
+                         "echo ============================================\r\n"
+                         "pcb_case.exe --diag\r\n"
+                         "echo.\r\n"
+                         "echo  See DIAG_ADVICE above for which package to use.\r\n"
+                         "pause\r\n",
+        "_tpl_diag.sh": "#!/usr/bin/env bash\n"
+                        "set -e\n"
+                        'cd "$(dirname "$0")"\n'
+                        './pcb_case.exe --diag\n',
     }
     for name, content in templates.items():
         p = os.path.join(tpl_dir, name)
         if not os.path.exists(p):
             with open(p, "w", newline="\n") as f:
                 f.write(content)
+
+
+def build_lite():
+    """编译无 ImGui 的精简版 exe（pcb_case_lite.exe），用于产线老机器最小包。
+
+    用独立 build 目录避免污染主 build；编译后把 exe 复制到项目根目录。
+    """
+    print("[lite] 编译精简版（-DPCB_ENABLE_IMGUI=OFF）...")
+    run('cmake -S . -B build_lite -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release -DPCB_ENABLE_IMGUI=OFF')
+    run("cmake --build build_lite -j4")
+    src = os.path.join(PROJECT_ROOT, "build_lite", "pcb_case.exe")
+    if not os.path.exists(src):
+        print("[ERROR] 精简版编译失败：找不到 build_lite/pcb_case.exe", file=sys.stderr)
+        sys.exit(1)
+    dst = os.path.join(PROJECT_ROOT, "pcb_case_lite.exe")
+    shutil.copy(src, dst)
+    print("[lite] 已生成 pcb_case_lite.exe")
 
 
 def push_code():
@@ -531,6 +583,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="只打包，不创建/上传 Release")
     ap.add_argument("--no-build", action="store_true", help="跳过编译，直接用现有 pcb_case.exe")
     ap.add_argument("--no-push", action="store_true", help="不推送代码")
+    ap.add_argument("--lite", action="store_true", help="额外产出极简版包（关 ImGui，软件渲染）")
     ap.add_argument("--notes", help="本版说明（多行文本），默认从 CHANGELOG 顶部取")
     args = ap.parse_args()
 
@@ -546,6 +599,9 @@ def main():
     if not args.no_build:
         print("=== 1/5 编译 + 自检 ===")
         run("./build_mingw.sh")
+    if args.lite:
+        # 极简版：额外编译一个关 ImGui 的精简 exe
+        build_lite()
 
     # 2) 自检项数
     count = run_selftest_count()
@@ -564,21 +620,29 @@ def main():
             notes = ""
 
     # 4) 打包
-    print("=== 3/5 打包 GPU / Software ===")
+    print("=== 3/5 打包 GPU / Software%s ===" % (" / Lite" if args.lite else ""))
     gpu_dir = build_release_dir("gpu", version, notes, count)
     sw_dir = build_release_dir("software", version, notes, count)
     gpu_zip = os.path.join(PROJECT_ROOT, "release", "pcb_case_tool_gpu_%s.zip" % version)
     sw_zip = os.path.join(PROJECT_ROOT, "release", "pcb_case_tool_software_%s.zip" % version)
-    # 两个包都用 DEFLATED（历史 v1.0.2 即如此，libLLVM 152MB 可压到 ~45MB）。
-    # software 版较大，压缩耗时较长（约 1~3 分钟），属正常。
+    lite_zip = None
+    if args.lite:
+        lite_dir = build_release_dir("lite", version, notes, count)
+        lite_zip = os.path.join(PROJECT_ROOT, "release", "pcb_case_tool_lite_%s.zip" % version)
+    # 都用 DEFLATED（历史 v1.0.2 即如此，libLLVM 152MB 可压到 ~45MB）。
+    # software/lite 版较大，压缩耗时较长（约 1~3 分钟），属正常。
     zip_dir(gpu_dir, gpu_zip, stored=False)
     zip_dir(sw_dir, sw_zip, stored=False)
+    if lite_zip:
+        zip_dir(lite_dir, lite_zip, stored=False)
     print("  GPU zip:       %s (%d KB)" % (gpu_zip, os.path.getsize(gpu_zip) // 1024))
     print("  Software zip:  %s (%d KB)" % (sw_zip, os.path.getsize(sw_zip) // 1024))
+    if lite_zip:
+        print("  Lite zip:      %s (%d KB)" % (lite_zip, os.path.getsize(lite_zip) // 1024))
 
     if args.dry_run:
         print("\n[dry-run] 已打包完成，未创建 Release。目录见 release/")
-        print("  下次正式发布：python tools/release.py %s" % version)
+        print("  下次正式发布：python tools/release.py %s%s" % (version, " --lite" if args.lite else ""))
         return
 
     # 5) 推送 + 创建 Release
@@ -612,8 +676,11 @@ def main():
         release_id = rel["id"]
         print("  已创建 Release %s (id=%d)" % (tag, release_id))
 
-    for zip_path, name in [(gpu_zip, os.path.basename(gpu_zip)),
-                           (sw_zip, os.path.basename(sw_zip))]:
+    uploads = [(gpu_zip, os.path.basename(gpu_zip)),
+               (sw_zip, os.path.basename(sw_zip))]
+    if lite_zip:
+        uploads.append((lite_zip, os.path.basename(lite_zip)))
+    for zip_path, name in uploads:
         print("  上传 %s ..." % name)
         st, resp = upload_asset(token, release_id, zip_path, name)
         if st in (200, 201):

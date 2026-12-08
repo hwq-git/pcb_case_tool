@@ -18,6 +18,10 @@ bool UiPanel::init(void* nativeWindow, const std::string& fontPath) {
     ImGui::CreateContext();
     ImGuiIO& io=ImGui::GetIO();
     io.ConfigFlags|=ImGuiConfigFlags_NavEnableKeyboard;
+    // 禁用 imgui.ini 自动保存：窗口位置/大小这类状态对本工具无关紧要，
+    // 且只读/还原环境下写当前目录会失败（ImGui 静默失败，但避免无谓的写文件）。
+    // 真正的配置是 config.ini（F5 热重载），不依赖 imgui.ini。
+    io.IniFilename = nullptr;
     // 中文字体：系统黑体；缺字体时退回 ImGui 内置字形（英文仍可读）
     std::ifstream probe(fontPath.c_str());
     if (probe.good()) {

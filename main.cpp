@@ -238,6 +238,10 @@ static bool gShowBoard=true, gShowKeepout=false, gWireframe=false, gShowGrid=tru
 static bool gUseVertexColor=true;          // C 键切换：优先用 OBJ 顶点色 / MTL 材质色
 static bool gUserLoaded=false;
 static std::string gConfigPath="config.ini";
+// 输出目录前缀：默认空（写到当前工作目录）。只读/还原环境下可用
+// --outdir <dir> 或环境变量 PCB_CASE_OUTDIR 指定到可写位置，
+// 所有默认导出文件名（case_output/model_export/slice_output/panel_export）都会拼上此前缀。
+static std::string gOutDir;
 static std::vector<std::string> gPendingModels;
 static ModelManager gModels(40000);        // 加载 / 简化 / 排布 / 导出网格收集
 static UiPanel gUi;                        // 可选 ImGui 面板（关闭时所有接口无副作用）
@@ -412,6 +416,13 @@ static void showAllModels() {
     setStatus("显示全部 "+std::to_string(gModels.count())+" 个模型",MsgKind::Info);
 }
 
+// 把默认导出文件名拼上输出目录前缀（gOutDir 空时即当前目录）。
+static std::string outPath(const std::string& name) {
+    if (gOutDir.empty()) return name;
+    if (gOutDir.back()=='/' || gOutDir.back()=='\\') return gOutDir+name;
+    return gOutDir+"/"+name;
+}
+
 static void exportTo(const std::string& path, const Mesh& m, const std::string& note="") {
     std::string err;
     if (m.triCount()==0) { setStatus("没有可导出的几何",MsgKind::Err); return; }
@@ -423,9 +434,9 @@ static void exportTo(const std::string& path, const Mesh& m, const std::string& 
 static void quickExport(const std::string& ext) {
     if (gUserLoaded) {
         Mesh m=gModels.exportMesh();
-        exportTo("model_export."+ext,m,"，未简化的原始网格");
+        exportTo(outPath("model_export."+ext),m,"，未简化的原始网格");
     } else {
-        exportTo("case_output."+ext,gCaseMesh);
+        exportTo(outPath("case_output."+ext),gCaseMesh);
     }
 }
 
@@ -533,10 +544,10 @@ static void exportSlice(int kind) {
     const char* names[3] = { "slice_output.gcode", "slice_output.svg", "slice_output.dxf" };
     std::string err;
     bool ok = false;
-    if      (kind == 0) ok = saveGCode(names[0], gSlices, &err);
-    else if (kind == 1) ok = saveSliceSVG(names[1], gSlices, &err);
-    else                ok = saveSliceDXF(names[2], gSlices, &err);
-    setStatus(ok ? std::string("已导出 ") + names[kind] + "（"
+    if      (kind == 0) ok = saveGCode(outPath(names[0]), gSlices, &err);
+    else if (kind == 1) ok = saveSliceSVG(outPath(names[1]), gSlices, &err);
+    else                ok = saveSliceDXF(outPath(names[2]), gSlices, &err);
+    setStatus(ok ? std::string("已导出 ") + outPath(names[kind]) + "（"
                    + std::to_string(gSlices.layerCount()) + " 层）"
                  : std::string("切片导出失败: ") + err, ok ? MsgKind::Ok : MsgKind::Err);
 }
@@ -544,7 +555,7 @@ static void exportSlice(int kind) {
 static void saveAs() {
     Mesh m=gUserLoaded ? gModels.exportMesh() : gCaseMesh;
     if (m.triCount()==0) { setStatus("没有可导出的几何",MsgKind::Err); return; }
-    std::string def=gUserLoaded ? "model_export.stl" : "case_output.stl";
+    std::string def=gUserLoaded ? outPath("model_export.stl") : outPath("case_output.stl");
     std::string path=pickSavePath(def);
     if (path.empty()) { setStatus("已取消另存为",MsgKind::Info); return; }
     exportTo(path,m,gUserLoaded?"，未简化的原始网格":"");
@@ -700,6 +711,49 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    // 诊断模式：pcb_case --diag 尝试创建 OpenGL 上下文并打印版本/渲染器，
+    // 用于判断当前机器该用「硬件加速版」还是「软件渲染版」。不进入主循环。
+    if (argc>1 && std::string(argv[1])=="--diag") {
+        if (!glfwInit()) { std::printf("DIAG_GLFW=0\nDIAG_ERR=GLFW 初始化失败\n"); return 1; }
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,3);
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,3);
+        glfwWindowHint(GLFW_OPENGL_PROFILE,GLFW_OPENGL_CORE_PROFILE);
+        glfwWindowHint(GLFW_VISIBLE,GLFW_FALSE);
+        GLFWwindow* w=glfwCreateWindow(320,240,"diag",nullptr,nullptr);
+        if (!w) {
+            std::printf("DIAG_GLFW=1\nDIAG_CTX=0\nDIAG_ERR=无法创建 OpenGL 3.3 Core 上下文\n");
+            std::printf("DIAG_ADVICE=当前显卡驱动不支持 OpenGL 3.3 Core，请改用「软件渲染版」\n");
+            glfwTerminate();
+            return 1;
+        }
+        glfwMakeContextCurrent(w);
+        const GLubyte* ver=glGetString(GL_VERSION);
+        const GLubyte* ren=glGetString(GL_RENDERER);
+        const GLubyte* ven=glGetString(GL_VENDOR);
+        const char* vs=ver?(const char*)ver:"(未知)";
+        const char* rs=ren?(const char*)ren:"(未知)";
+        const char* ns=ven?(const char*)ven:"(未知)";
+        std::printf("DIAG_GLFW=1\nDIAG_CTX=1\n");
+        std::printf("DIAG_VENDOR=%s\n", ns);
+        std::printf("DIAG_RENDERER=%s\n", rs);
+        std::printf("DIAG_VERSION=%s\n", vs);
+        // 解析主次版本号判断是否真 ≥3.3（驱动可能返回 "3.3.0"、"4.6 (Compatibility)" 等）
+        int major=0,minor=0;
+        {
+            const char* p=vs;
+            while (*p && (*p<'0'||*p>'9')) ++p;
+            major=atoi(p);
+            while (*p && *p!='.') ++p;
+            if (*p=='.') { ++p; minor=atoi(p); }
+        }
+        bool ok=(major>3)||(major==3&&minor>=3);
+        std::printf("DIAG_GL33=%d\n", ok?1:0);
+        std::printf("DIAG_ADVICE=%s\n", ok?"OpenGL 3.3+ 可用，可用「硬件加速版」":"OpenGL 版本过低，请改用「软件渲染版」");
+        glfwDestroyWindow(w);
+        glfwTerminate();
+        return ok?0:2;
+    }
+
     if (!glfwInit()) { std::fprintf(stderr,"GLFW 初始化失败\n"); return 1; }
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR,3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR,3);
@@ -738,16 +792,26 @@ int main(int argc, char** argv) {
     if (!gUi.init(window, findSystemCJKFont()))
         std::fprintf(stderr,"[警告] ImGui 面板初始化失败，继续使用 ini + 快捷键\n");
 
-    // 命令行参数：.ini 作为配置，其余按扩展名分派多个模型
+    // 输出目录：--outdir <dir> 优先，其次环境变量 PCB_CASE_OUTDIR。
+    // 只读/还原环境下把导出文件与 ini 指到可写位置，避免写当前目录失败。
+    {
+        const char* env=std::getenv("PCB_CASE_OUTDIR");
+        if (env && *env) gOutDir=env;
+    }
+    // 命令行参数：.ini 作为配置，--outdir 指定输出目录，其余按扩展名分派多个模型
     std::vector<std::string> modelExts=supportedLoadExtensions();
     for (int i=1;i<argc;++i) {
         std::string a=argv[i];
+        if (a=="--outdir" && i+1<argc) { gOutDir=argv[++i]; continue; }
+        if (a.rfind("--outdir=",0)==0) { gOutDir=a.substr(9); continue; }
         std::string ext=lowerExt(a);
         if (ext=="ini") gConfigPath=a;
         else if (std::find(modelExts.begin(),modelExts.end(),ext)!=modelExts.end()
                  || isTexturePath(a))
             gPendingModels.push_back(a);
     }
+    if (!gOutDir.empty())
+        setStatus("输出目录: "+gOutDir,MsgKind::Info);
     rebuildCase();
     std::string sliceErr;
     loadSliceConfig(gConfigPath, gSliceCfg, &sliceErr);   // 缺 slice_* 键时沿用默认值
@@ -777,7 +841,7 @@ int main(int argc, char** argv) {
     uiCb.exportMesh=[](const std::string& ext){
         if (ext.empty()) { setStatus("导出格式不能为空",MsgKind::Err); return; }
         Mesh em=gUserLoaded?gModels.exportMesh():gCaseMesh;
-        exportTo("panel_export."+ext,em,gUserLoaded?"，未简化的原始网格":"");
+        exportTo(outPath("panel_export."+ext),em,gUserLoaded?"，未简化的原始网格":"");
     };
     uiCb.applySlice=[](const SliceConfig& c){ gSliceCfg=c; rebuildSlices(); };
     uiCb.setSliceLayer=[](int layer){

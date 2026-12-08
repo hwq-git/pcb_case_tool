@@ -18,7 +18,7 @@
 
 ## 功能一览
 
-- **查看 3D 文件**：读取 **STL / OBJ / PLY / OFF / glTF(.gltf) / GLB / FBX / DAE / STEP(STP) / USDZ / USDA / USD / VDB** 共 12 种格式（FBX / DAE / STEP / VDB 只读导入）；导出 STL / OBJ / PLY / OFF / glTF / GLB / USDA / USD / USDZ 共 9 种。查看时可显示 glTF 与 OBJ+MTL 的**基础色贴图**，也可把图片文件与模型一起打开作为贴图。
+- **查看 3D 文件**：读取支持 12 种格式 **STL / OBJ / PLY / OFF / glTF(.gltf) / GLB / FBX / DAE / STEP(STP) / USDZ / USDA / USD / VDB**（共 14 个扩展名；FBX / DAE / STEP / VDB 只读导入）；导出支持 9 种 STL / OBJ / PLY / OFF / glTF / GLB / USDA / USD / USDZ。查看时可显示 glTF 与 OBJ+MTL 的**基础色贴图**，也可把图片文件与模型一起打开作为贴图。
 - **参数化建模**：内置 5 种形状预设——矩形 PCB 外壳、球体、椭球体、键盘按钮、带开孔平板（笔记本 A/B/C/D 面）。
 - **窗口内状态栏**：不开控制台也能看到加载结果、报错和导出结果（按 **H** 看窗口内帮助）。
 - **开孔**：侧壁与平板支持矩形 / 圆形 / 椭圆 / 凸或星形简单多边形开孔，不依赖 CSG 库。
@@ -35,16 +35,19 @@
 |---|---|---|
 | **Windows** | 硬件加速版（GPU） | 有独显或新核显，走系统 OpenGL 3.3 Core |
 | **Windows** | 软件渲染版（Software） | 无独显 / 远程桌面 / 老机器，内置 Mesa llvmpipe |
+| **Windows** | 极简版（Lite） | 最老的机器：软件渲染 + 去掉 ImGui 面板，内存/启动开销最小 |
 | **Linux** | 单包（x86_64） | 走系统 Mesa，自动选择硬件加速或 llvmpipe 软渲染 |
 
 > 老电脑无独显时，优先用 **Windows 软件渲染版**——它自带完整 Mesa 渲染链，不用装任何东西。
+> 极简版（Lite）省的是内存与启动开销（exe 从 5.4MB 降到 1.6MB、少加载 ImGui），**zip 体积几乎不变**（软渲染的 Mesa 库才是大头）；I 键参数面板不可用，ini + 快捷键方案照常。
 
 ## 快速开始
 
 ### Windows（免安装）
 
-下载对应 zip 解压后，双击 `run_gpu.bat`（硬件加速版）或 `run_software.bat`（软件渲染版）即可。
+下载对应 zip 解压后，双击 `run_gpu.bat`（硬件加速版）或 `run_software.bat`（软件渲染版 / 极简版）即可。
 不建议直接双击 `pcb_case.exe`：可能选中错误的 OpenGL 后端导致黑屏。
+每个包都带 `diag.bat`，双击可诊断本机 OpenGL 能力、判断该用哪个包。
 
 ### 从源码编译
 
@@ -338,8 +341,22 @@ HANDOVER.md           main 分支接手入口摘要（新会话先读）
 # 打包 Windows GPU/Software 两版并创建 Release
 python tools/release.py v1.1.0
 
+# 额外产出极简版（关 ImGui，软件渲染）
+python tools/release.py v1.1.0 --lite
+
 # 只打包不发布
 python tools/release.py v1.1.0 --dry-run
 ```
 
 Linux 二进制由 GitHub Actions 在推送 tag 时自动构建并上传到对应 Release（详见 `.github/workflows/release.yml`）。
+
+## 产线部署提示
+
+- **诊断**：每个包都带 `diag.bat`（Linux 用 `diag.sh`），双击输出本机 OpenGL 版本/渲染器，并给出「该用哪个包」的建议。
+- **只读/还原环境**：程序默认把导出文件写到运行目录。若目录只读（还原卡、只读 U 盘、无盘工作站），可用 `--outdir <目录>` 或环境变量 `PCB_CASE_OUTDIR` 把导出指到可写位置：
+  ```bash
+  pcb_case.exe --outdir "D:\work\output"
+  # 或
+  set PCB_CASE_OUTDIR=D:\work\output
+  ```
+  ImGui 窗口状态（`imgui.ini`）已不再自动写盘，避免只读目录下的无谓写文件。
