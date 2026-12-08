@@ -1,0 +1,509 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PCB Case Tool 一键发布脚本
+==========================
+
+把「手工复制 DLL → 手写 README.txt → 手工打包 zip → 手工创建 GitHub Release 上传」
+整条流程自动化，一条命令搞定。
+
+用法
+----
+    python tools/release.py v1.0.3                 # 打包 + 创建 Release 并上传
+    python tools/release.py v1.0.3 --dry-run       # 只打包、不创建 Release / 不上传
+    python tools/release.py v1.0.3 --no-build      # 跳过编译，直接用现有 pcb_case.exe
+    python tools/release.py v1.0.3 --no-push       # 不推送代码（默认会先 push 未提交/未推送的改动）
+
+它会：
+1. （可选）跑 ./build_mingw.sh 编译 + 244 项自检，拿到最新 pcb_case.exe
+2. 用 objdump 递归扫描 pcb_case.exe 的 DLL 依赖闭包，自动区分：
+   - MSYS2 运行时 DLL（libgcc / libstdc++ / libwinpthread / glew / glfw / zlib ...）→ 打包
+   - 系统 DLL（KERNEL32 / USER32 / GDI32 / SHELL32 / comdlg32 / api-ms-win-* / 大写 OPENGL32）→ 跳过
+3. 生成两个发布目录（GPU 版不附 Mesa opengl32.dll，Software 版附 Mesa + 全依赖链）
+4. 自动写 README.txt（含版本号、自检项数、本版说明）
+5. 用 Python zipfile 打 zip（软件版用 ZIP_STORED 避免 56MB 重压耗时）
+6. 通过 GitHub REST API 创建 Release 并上传两个 zip（凭据来自 Git Credential Manager）
+7. 打印 Release 链接
+
+依赖：MSYS2 UCRT64（objdump / 运行时 DLL）、Python 3、Git Credential Manager。
+"""
+
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+import json
+import urllib.request
+import urllib.error
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+UCRT64_BIN = r"C:\msys64\ucrt64\bin"
+OBJDUMP = os.path.join(UCRT64_BIN, "objdump.exe")
+
+REPO = "hwq-git/pcb_case_tool"
+API_BASE = "https://api.github.com"
+UPLOAD_BASE = "https://uploads.github.com"
+
+# 系统 DLL：递归扫描时跳过（不打包）。小写形式可能在 MSYS2 bin 里也有同名文件，
+# 这里只保留「真正的系统 DLL」。注意 opengl32.dll 的 Mesa 版在 MSYS2 bin 里，
+# 所以不能把小写 opengl32 放进系统名单——它需要单独按 GPU/Software 区分。
+SYSTEM_DLLS = {
+    "KERNEL32.dll", "USER32.dll", "GDI32.dll", "SHELL32.dll",
+    "comdlg32.dll", "comctl32.dll", "ole32.dll", "oleaut32.dll",
+    "VERSION.dll", "ADVAPI32.dll", "IMM32.dll", "WINMM.dll",
+    "WS2_32.dll", "WINSPOOL.DRV", "SHLWAPI.dll", "RPCRT4.dll",
+    "OPENGL32.dll",  # 系统 OpenGL（大写），GPU 版用这个
+    "msvcrt.dll", "ntdll.dll", "CRYPT32.dll", "bcrypt.dll",
+    "d3d11.dll", "dxgi.dll", "gdi32full.dll",
+}
+
+def system_dll(name: str) -> bool:
+    """判断一个 DLL 名是否为系统 DLL（不打包）。"""
+    up = name.upper()
+    if name in SYSTEM_DLLS:
+        return True
+    if up in SYSTEM_DLLS:
+        return True
+    if up.startswith("API-MS-WIN-"):
+        return True
+    if up.startswith("EXT-MS-WIN-"):
+        return True
+    # 纯数字开头的系统 DLL（如 api-ms-* 已覆盖），其余保守处理
+    return False
+
+
+def run(cmd, cwd=None, check=True):
+    """跑一个命令，返回 (stdout, returncode)。"""
+    p = subprocess.run(cmd, cwd=cwd or PROJECT_ROOT,
+                       shell=True, text=True,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if check and p.returncode != 0:
+        print("[ERROR] 命令失败：%s" % cmd, file=sys.stderr)
+        print(p.stdout, file=sys.stderr)
+        sys.exit(1)
+    return p.stdout, p.returncode
+
+
+def imports_of(path: str):
+    """用 objdump -p 提取一个 PE 文件的 DLL Name 列表。"""
+    if not os.path.exists(path):
+        return []
+    out, rc = run('"%s" -p "%s"' % (OBJDUMP, path), check=False)
+    if rc != 0:
+        return []
+    names = []
+    for line in out.splitlines():
+        m = re.search(r"DLL Name:\s*(\S+)", line)
+        if m:
+            names.append(m.group(1))
+    return names
+
+
+def resolve_dll_closure(start_exe: str, include_mesa_opengl: bool):
+    """
+    从 start_exe 递归扫描 DLL 依赖闭包。
+
+    返回 (打包的 dll 绝对路径列表, 被跳过但值得一提的项)。
+    include_mesa_opengl=True 时，把 MSYS2 里的 Mesa opengl32.dll 也纳入并递归其依赖；
+    否则跳过 opengl32.dll（GPU 版用系统 OpenGL）。
+    """
+    found = {}          # dll 小写名 -> 绝对路径
+    visited = set()     # 已扫描过依赖的 dll 名（避免重复递归）
+
+    def add_dll(name: str):
+        # name 是 import 表里的 DLL 名，可能大小写不精确
+        if system_dll(name):
+            return
+        # 特判：opengl32.dll 按 GPU/Software 决定
+        if name.lower() == "opengl32.dll" and not include_mesa_opengl:
+            return
+        src = os.path.join(UCRT64_BIN, name)
+        if not os.path.exists(src):
+            # 大小写不敏感重试
+            low = name.lower()
+            for f in os.listdir(UCRT64_BIN):
+                if f.lower() == low:
+                    src = os.path.join(UCRT64_BIN, f)
+                    break
+        if not os.path.exists(src):
+            print("[warn] 找不到 DLL（跳过）：%s" % name)
+            return
+        found[name.lower()] = src
+
+    def scan(path: str):
+        for name in imports_of(path):
+            if system_dll(name):
+                continue
+            if name.lower() == "opengl32.dll" and not include_mesa_opengl:
+                continue
+            add_dll(name)
+            key = name.lower()
+            if key in found and key not in visited:
+                visited.add(key)
+                scan(found[key])
+
+    scan(start_exe)
+    # 处理已发现但还没扫依赖的
+    changed = True
+    while changed:
+        changed = False
+        for key, path in list(found.items()):
+            if key not in visited:
+                visited.add(key)
+                scan(path)
+                changed = True
+
+    return [found[k] for k in sorted(found)]
+
+
+def selfcheck_count():
+    """从 selftest.cpp 读自检项数（避免手填数字漂移）。"""
+    selftest = os.path.join(PROJECT_ROOT, "selftest.cpp")
+    if not os.path.exists(selftest):
+        return None
+    txt = open(selftest, encoding="utf-8", errors="ignore").read()
+    # 找一个可靠数字：统计 [PASS]/[FAIL] 之外，读文件里 "项" 附近的数字不可靠，
+    # 改为直接运行 selftest.exe 抓 "通过" 数字。
+    return None
+
+
+def run_selftest_count():
+    """运行 build/selftest.exe，抓「N 通过」里的 N。"""
+    exe = os.path.join(PROJECT_ROOT, "build", "selftest.exe")
+    if not os.path.exists(exe):
+        return None
+    out, rc = run('"%s"' % exe, check=False)
+    m = re.search(r"(\d+)\s*通过", out)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def write_readme(flavor: str, version: str, notes: str, count) -> str:
+    """写发布包里的 README.txt，返回内容。"""
+    if flavor == "gpu":
+        title = "PCB Case Tool - 硬件加速版（系统 OpenGL 3.3 Core） %s" % version
+        intro = "使用系统 OpenGL 驱动，需 OpenGL 3.3 Core（独显 / 新核显）。"
+        run_cmd = "双击 run_gpu.bat；或在 MSYS2 终端执行 ./run.sh。"
+        deps = (
+            "pcb_case.exe、glew32.dll / glfw3.dll / zlib1.dll、\n"
+            "MinGW C++ 运行时 libgcc_s_seh-1.dll / libstdc++-6.dll / libwinpthread-1.dll。\n"
+            "不附 Mesa opengl32.dll，使用系统 OpenGL。"
+        )
+    else:
+        title = "PCB Case Tool - 软件渲染版（Mesa llvmpipe） %s" % version
+        intro = "内置 Mesa llvmpipe 全依赖链，无独显 / 远程桌面 / 老机器可用。"
+        run_cmd = "双击 run_software.bat；或在 MSYS2 终端执行 ./run.sh。"
+        deps = (
+            "pcb_case.exe、glew32.dll / glfw3.dll / zlib1.dll、\n"
+            "MinGW C++ 运行时、Mesa opengl32.dll 及其全依赖链（libgallium_wgl / libLLVM / libz 等），\n"
+            "无需安装 MSYS2。"
+        )
+    cnt = "（%d 项自检通过）" % count if count else ""
+    lines = [
+        "# %s" % title,
+        "",
+        intro,
+        "",
+        "## 运行",
+        "- Windows：%s" % run_cmd,
+        "- 不建议直接双击 pcb_case.exe：可能选中错误的 OpenGL 后端导致黑屏。",
+        "",
+        "## 依赖（已全部随包提供，无需安装 MSYS2）",
+        "- %s" % deps,
+        "- config.ini、demo_model.glb、step_brep_m3.step（M3 螺母回归夹具）",
+        "",
+        "## 本版%s" % cnt,
+    ]
+    if notes:
+        lines += [l for l in notes.splitlines()]
+    else:
+        lines.append("- （本版说明见 CHANGELOG.md）")
+    lines += [
+        "",
+        "## 快捷键（常用）",
+        "O 打开 / F5 重建 / S/E 导出 / Ctrl+S 另存为 / C 颜色 / I ImGui / L 切片 / P G-code / H 帮助。",
+        "",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def build_release_dir(flavor: str, version: str, notes: str, count) -> str:
+    """生成发布目录，返回目录路径。"""
+    out = os.path.join(PROJECT_ROOT, "release", "pcb_case_tool_%s_%s" % (flavor, version))
+    if os.path.exists(out):
+        shutil.rmtree(out)
+    os.makedirs(out)
+
+    # 1) exe
+    exe_src = os.path.join(PROJECT_ROOT, "pcb_case.exe")
+    if not os.path.exists(exe_src):
+        print("[ERROR] 找不到 pcb_case.exe，请先编译（去掉 --no-build）。", file=sys.stderr)
+        sys.exit(1)
+    shutil.copy(exe_src, os.path.join(out, "pcb_case.exe"))
+
+    # 2) DLL 闭包
+    include_mesa = (flavor == "software")
+    dlls = resolve_dll_closure(exe_src, include_mesa)
+    for d in dlls:
+        shutil.copy(d, os.path.join(out, os.path.basename(d)))
+
+    # 3) 配置文件与示例
+    for f in ["config.ini", "demo_model.glb", "step_brep_m3.step", "imgui.ini"]:
+        src = os.path.join(PROJECT_ROOT, f)
+        if os.path.exists(src):
+            shutil.copy(src, os.path.join(out, f))
+
+    # 4) 启动脚本
+    if flavor == "gpu":
+        shutil.copy(os.path.join(PROJECT_ROOT, "release", "_tpl_run_gpu.sh"),
+                    os.path.join(out, "run.sh"))
+        shutil.copy(os.path.join(PROJECT_ROOT, "release", "_tpl_run_gpu.bat"),
+                    os.path.join(out, "run_gpu.bat"))
+    else:
+        shutil.copy(os.path.join(PROJECT_ROOT, "release", "_tpl_run_software.sh"),
+                    os.path.join(out, "run.sh"))
+        shutil.copy(os.path.join(PROJECT_ROOT, "release", "_tpl_run_software.bat"),
+                    os.path.join(out, "run_software.bat"))
+
+    # 5) README.txt
+    with open(os.path.join(out, "README.txt"), "w", encoding="utf-8") as f:
+        f.write(write_readme(flavor, version, notes, count))
+
+    return out
+
+
+def zip_dir(src_dir: str, zip_path: str, stored: bool):
+    """把 src_dir 的内容打成 zip（不含顶层目录名）。"""
+    if os.path.exists(zip_path):
+        os.remove(zip_path)
+    comp = zipfile.ZIP_STORED if stored else zipfile.ZIP_DEFLATED
+    with zipfile.ZipFile(zip_path, "w", comp) as z:
+        base = os.path.basename(src_dir.rstrip(os.sep))
+        for root, _, files in os.walk(src_dir):
+            for f in files:
+                full = os.path.join(root, f)
+                rel = os.path.relpath(full, src_dir)
+                # zip 内带一层目录名（跟历史 v1.0.x 包一致）
+                z.write(full, os.path.join(base, rel))
+    return zip_path
+
+
+def github_token():
+    """从 Git Credential Manager 拿 github.com 的 token。"""
+    p = subprocess.run(
+        ["git", "credential", "fill"],
+        input="protocol=https\nhost=github.com\n\n",
+        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cwd=PROJECT_ROOT)
+    if p.returncode != 0:
+        return None
+    m = re.search(r"password=(\S+)", p.stdout)
+    return m.group(1) if m else None
+
+
+def api_request(method: str, url: str, token: str, data=None, headers_extra=None):
+    """发一个 GitHub API 请求，返回 (status, json-or-None)。"""
+    req = urllib.request.Request(url, method=method)
+    req.add_header("Authorization", "Bearer %s" % token)
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("X-GitHub-Api-Version", "2022-11-28")
+    req.add_header("User-Agent", "pcb_case_tool-release")
+    if headers_extra:
+        for k, v in headers_extra.items():
+            req.add_header(k, v)
+    body = None
+    if data is not None:
+        body = json.dumps(data).encode("utf-8")
+        req.add_header("Content-Type", "application/json")
+    try:
+        resp = urllib.request.urlopen(req, data=body, timeout=120)
+        raw = resp.read().decode("utf-8")
+        return resp.status, (json.loads(raw) if raw else None)
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", errors="replace")
+        try:
+            return e.code, json.loads(raw)
+        except Exception:
+            return e.code, {"message": raw}
+    except Exception as e:
+        return None, {"message": str(e)}
+
+
+def upload_asset(token: str, release_id: int, filepath: str, name: str):
+    """上传一个 zip 到指定 Release。"""
+    url = "%s/repos/%s/releases/%d/assets?name=%s" % (UPLOAD_BASE, REPO, release_id, name)
+    with open(filepath, "rb") as f:
+        data = f.read()
+    req = urllib.request.Request(url, data=data, method="POST")
+    req.add_header("Authorization", "Bearer %s" % token)
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("User-Agent", "pcb_case_tool-release")
+    req.add_header("Content-Type", "application/octet-stream")
+    try:
+        resp = urllib.request.urlopen(req, timeout=600)
+        return resp.status, resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", errors="replace")
+
+
+def ensure_templates():
+    """生成启动脚本模板（幂等）。"""
+    tpl_dir = os.path.join(PROJECT_ROOT, "release")
+    os.makedirs(tpl_dir, exist_ok=True)
+    templates = {
+        "_tpl_run_gpu.sh": "#!/usr/bin/env bash\n"
+                           "# 硬件加速版：使用系统 OpenGL 驱动，需 OpenGL 3.3 Core。\n"
+                           "set -e\n"
+                           'cd "$(dirname "$0")"\n'
+                           "unset GALLIUM_DRIVER\n"
+                           './pcb_case.exe "$@"\n',
+        "_tpl_run_software.sh": "#!/usr/bin/env bash\n"
+                                "# 软件渲染版：随包 Mesa llvmpipe，无需 MSYS2 / 独显。\n"
+                                "set -e\n"
+                                'cd "$(dirname "$0")"\n'
+                                "export GALLIUM_DRIVER=llvmpipe\n"
+                                './pcb_case.exe "$@"\n',
+        "_tpl_run_gpu.bat": "@echo off\r\n"
+                            "set GALLIUM_DRIVER=\r\n"
+                            "pcb_case.exe %*\r\n",
+        "_tpl_run_software.bat": "@echo off\r\n"
+                                 "set GALLIUM_DRIVER=llvmpipe\r\n"
+                                 "pcb_case.exe %*\r\n",
+    }
+    for name, content in templates.items():
+        p = os.path.join(tpl_dir, name)
+        if not os.path.exists(p):
+            with open(p, "w", newline="\n") as f:
+                f.write(content)
+
+
+def push_code():
+    """推送本地未推送的改动到 origin/main（用 openssl 后端绕开 schannel TLS 问题）。"""
+    out, rc = run("git status --porcelain", check=False)
+    dirty = out.strip() != ""
+    if dirty:
+        print("[push] 有未提交改动，先提交：")
+        run('git add -A')
+        run('git commit -m "chore: 发布前自动提交"')
+    # 检查是否领先 origin
+    _, rc = run("git rev-list --count origin/main..main", check=False)
+    # 直接 push（用 openssl 后端）
+    token = github_token()
+    if not token:
+        print("[warn] 拿不到 GitHub token，跳过 push，仅本地打包。")
+        return
+    url = "https://%s@github.com/%s.git" % (token, REPO)
+    out, rc = run('git -c http.version=HTTP/1.1 -c http.sslBackend=openssl push "%s" main' % url,
+                  check=False)
+    if rc != 0:
+        print("[warn] push 失败（可能已是最新，或网络问题）：")
+        print(out)
+    else:
+        print("[push] 已推送 origin/main")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="PCB Case Tool 一键发布")
+    ap.add_argument("version", help="版本号，如 v1.0.3")
+    ap.add_argument("--dry-run", action="store_true", help="只打包，不创建/上传 Release")
+    ap.add_argument("--no-build", action="store_true", help="跳过编译，直接用现有 pcb_case.exe")
+    ap.add_argument("--no-push", action="store_true", help="不推送代码")
+    ap.add_argument("--notes", help="本版说明（多行文本），默认从 CHANGELOG 顶部取")
+    args = ap.parse_args()
+
+    version = args.version
+    if not re.match(r"^v\d+\.\d+\.\d+$", version):
+        print("[ERROR] 版本号格式应为 vX.Y.Z，如 v1.0.3", file=sys.stderr)
+        sys.exit(1)
+
+    os.chdir(PROJECT_ROOT)
+    ensure_templates()
+
+    # 1) 编译
+    if not args.no_build:
+        print("=== 1/5 编译 + 自检 ===")
+        run("./build_mingw.sh")
+
+    # 2) 自检项数
+    count = run_selftest_count()
+    print("=== 2/5 自检项数：%s ===" % (count if count else "未知"))
+
+    # 3) 本版说明
+    notes = args.notes
+    if notes is None:
+        changelog = os.path.join(PROJECT_ROOT, "CHANGELOG.md")
+        if os.path.exists(changelog):
+            txt = open(changelog, encoding="utf-8").read()
+            m = re.search(r"##\s*本轮[：:]([^\n]*)\n(.*?)(?=\n##\s|\Z)", txt, re.S)
+            if m:
+                notes = m.group(0)
+        if notes is None:
+            notes = ""
+
+    # 4) 打包
+    print("=== 3/5 打包 GPU / Software ===")
+    gpu_dir = build_release_dir("gpu", version, notes, count)
+    sw_dir = build_release_dir("software", version, notes, count)
+    gpu_zip = os.path.join(PROJECT_ROOT, "release", "pcb_case_tool_gpu_%s.zip" % version)
+    sw_zip = os.path.join(PROJECT_ROOT, "release", "pcb_case_tool_software_%s.zip" % version)
+    # 两个包都用 DEFLATED（历史 v1.0.2 即如此，libLLVM 152MB 可压到 ~45MB）。
+    # software 版较大，压缩耗时较长（约 1~3 分钟），属正常。
+    zip_dir(gpu_dir, gpu_zip, stored=False)
+    zip_dir(sw_dir, sw_zip, stored=False)
+    print("  GPU zip:       %s (%d KB)" % (gpu_zip, os.path.getsize(gpu_zip) // 1024))
+    print("  Software zip:  %s (%d KB)" % (sw_zip, os.path.getsize(sw_zip) // 1024))
+
+    if args.dry_run:
+        print("\n[dry-run] 已打包完成，未创建 Release。目录见 release/")
+        print("  下次正式发布：python tools/release.py %s" % version)
+        return
+
+    # 5) 推送 + 创建 Release
+    if not args.no_push:
+        print("=== 4/5 推送代码 ===")
+        push_code()
+
+    token = github_token()
+    if not token:
+        print("[ERROR] 拿不到 GitHub token（Git Credential Manager 未登录）。", file=sys.stderr)
+        sys.exit(1)
+
+    print("=== 5/5 创建 Release 并上传 ===")
+    tag = version
+    body = "## %s\n\n%s\n\n自动打包（依赖闭包已用 objdump 递归扫描）。\n" % (
+        version, notes if notes else "见 CHANGELOG.md")
+
+    # 先查 tag 是否已存在
+    status, _ = api_request("GET", "%s/repos/%s/releases/tags/%s" % (API_BASE, REPO, tag), token)
+    if status == 200:
+        print("[warn] tag %s 已存在，跳过创建，直接尝试上传资产。" % tag)
+        status, rel = api_request("GET", "%s/repos/%s/releases/tags/%s" % (API_BASE, REPO, tag), token)
+        release_id = rel["id"] if rel else None
+    else:
+        status, rel = api_request("POST", "%s/repos/%s/releases" % (API_BASE, REPO), token,
+                                  {"tag_name": tag, "name": tag, "body": body,
+                                   "draft": False, "prerelease": False})
+        if status != 201:
+            print("[ERROR] 创建 Release 失败：%s" % rel, file=sys.stderr)
+            sys.exit(1)
+        release_id = rel["id"]
+        print("  已创建 Release %s (id=%d)" % (tag, release_id))
+
+    for zip_path, name in [(gpu_zip, os.path.basename(gpu_zip)),
+                           (sw_zip, os.path.basename(sw_zip))]:
+        print("  上传 %s ..." % name)
+        st, resp = upload_asset(token, release_id, zip_path, name)
+        if st in (200, 201):
+            print("    OK")
+        else:
+            print("    [warn] 上传失败 (%s): %s" % (st, resp))
+
+    print("\n完成：https://github.com/%s/releases/tag/%s" % (REPO, tag))
+
+
+if __name__ == "__main__":
+    main()

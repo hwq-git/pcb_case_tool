@@ -2,8 +2,8 @@
 
 > **用途**：供下一个会话快速恢复上下文，避免重复踩坑、避免推翻已定决策。
 > **接手入口**：`HANDOVER.md`（`main` 分支，已推送 GitHub）。本文保留完整历史与细节。
-> **更新时间**：2026-12-02（USD 导出 + 网格处理 + full_check.py 已并入 main，206 项自检；Release v1.0.2 双版本）
-> **Git 状态**：`main` 分支，已快进合并 `dev/vdb-usd-mesh-opt`（USD 导出 + 网格处理 + `full_check.py`，206 项自检）；最新 Release `v1.0.2`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2 （GPU / Software 两个 zip，含 USD 导出与网格处理改进，完整依赖）；历史 Release `v1.0.1`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.1 ；历史 Release `v1.0.0`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.0 ；历史修复 `5984a3c`（STEP B-rep 曲面与内孔修复，178→182 项）、`1bc6379`（新格式同步）、`45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
+> **更新时间**：2026-12-08（发布自动化 `tools/release.py` + Release v1.0.3，244 项自检）
+> **Git 状态**：`main` 分支，最新 Release `v1.0.3`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.3 （GPU / Software 两个 zip，含 STEP 装配变换、真实 SW 装配体验证、B 样条曲面补全等；依赖闭包已用 objdump 递归扫描）。发布已脚本化：`python tools/release.py v1.0.x`。历史 Release `v1.0.2`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2 ；历史 Release `v1.0.1`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.1 ；历史 Release `v1.0.0`：https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.0 ；历史修复 `5984a3c`（STEP B-rep 曲面与内孔修复，178→182 项）、`1bc6379`（新格式同步）、`45cac05`（OBJ 贴图位置修复 158→165 项）。历史修复 `557dde4`（贴图颜色 / UV 修复 157→158 项）。历史批次：`a484861` = 3D 文件贴图支持（145→157 项）；`acc8e43` = 蒙皮修复（142→145 项）；`ab440cf` = ImGui 可选面板 + main.cpp 分层 + 6 种格式 + 121 项自检；`c0821b6` 交接文档；`ee0c5a8` 颜色渲染。
 > **项目路径**：`C:/Users/Administrator/WorkBuddy/spaces/2026_11_19_08-27-44/pcb_case_tool`
 > **规模**：核心 C++11 约 2100 行（新增 HUD / 文件对话框 / 回归自检）、11 份配置（config.ini + 10 个形状/场景）、README/TUTORIAL、7 张预览图
 

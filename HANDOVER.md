@@ -2,7 +2,7 @@
 
 > **用途**：新分支 / 新会话的接手入口。读完本文再动手；完整历史、踩坑与文件索引见 [`PROJECT_STATUS.md`](PROJECT_STATUS.md)，逐次变更见 [`CHANGELOG.md`](CHANGELOG.md)。
 > **分支**：`main`，HEAD 见 `git log -1`（每批改动后都推送 origin/main）。
-> **最新发布**：2026-12-02，Release `v1.0.2`（硬件加速版 + 软件渲染版）。`def3ed5` 之后的改动**尚未进 Release**。
+> **最新发布**：2026-12-08，Release `v1.0.3`（硬件加速版 + 软件渲染版，244 项自检）。`3ceeb8c` 之后的改动已全部进 Release。
 > **更新时间**：2026-12-03（B 样条曲面补全批次，**244 项自检**）。
 
 ---
@@ -50,12 +50,13 @@
 
 - 远端：`origin https://github.com/hwq-git/pcb_case_tool.git`；`main` 已同步（2026-12-03 批次推送）。
 - **CI 已在真实 runner 跑通**：GitHub Actions（`windows-latest` + UCRT64）构建、`selftest`、`-DPCB_ENABLE_IMGUI=OFF` 构建与自检全部通过。文档校验步骤最初失败的原因不是校验不通过，而是**终端默认 cp1252 编码打印中文时抛 `UnicodeEncodeError`**；已在脚本内 `reconfigure(encoding='utf-8')` 修复。以后再挂先排查环境/编码，不要先怀疑文档。
-- 最新 Release：**v1.0.2** — https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2（GPU 2.3 MB / Software 53.8 MB）。**不含 `def3ed5` 的改动**。
+- 最新 Release：**v1.0.3** — https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.3（GPU 2.5 MB / Software 55.5 MB）。含 `def3ed5` 之后的全部改动（连接器库、STEP 装配变换、真实 SW 装配体验证、B 样条曲面补全等）。
 - 历史 Release：**v1.0.1**（仅依赖补全）、**v1.0.0**（首个双包）。
   - `pcb_case_tool_gpu_v1.0.0.zip`：不附带 Mesa `opengl32.dll`，用系统 OpenGL 3.3 Core。
   - `pcb_case_tool_software_v1.0.0.zip`：附带 Mesa `opengl32.dll`，强制 `GALLIUM_DRIVER=llvmpipe`，适合无独显 / 远程桌面 / 老核显。
   - 两个包均含 `pcb_case.exe`、`glew32.dll`、`glfw3.dll`、`zlib1.dll`、`config.ini`、示例模型、`run.sh`、Windows 批处理与 `README.txt`。
-- 本机无 `gh` CLI、无 Git 凭据；Release 通过 GitHub REST API + Git Credential Manager 创建。
+- 本机无 `gh` CLI；Release 通过 GitHub REST API + Git Credential Manager 创建。
+- **发布已自动化**：`python tools/release.py v1.0.4`（或加 `--dry-run` 只打包）自动完成编译 → objdump 递归扫依赖闭包 → 生成 GPU/Software 两目录 + README.txt → 打 zip → 创建 Release 并上传。依赖闭包会自动区分 MSYS2 DLL（打包）与系统 DLL（跳过），**不再手工复制 DLL**。
 - **推送坑**：默认 `git push` 走 schannel 会 TLS 握手失败；实测可用 `git -c http.version=HTTP/1.1 -c http.sslBackend=openssl push <带 token 的 URL> main`。推送后用 GitHub API 核验远端 SHA。
 - **CI**：`.github/workflows/ci.yml` 已写（UCRT64 构建 + 自检 + `-DPCB_ENABLE_IMGUI=OFF` 构建 + `tools/check_docs.py`），但**本机没有 runner，尚未在真实 GitHub Actions 上跑过**。首次 push 后要盯一次日志，很可能需要调 MSYS2 action 的包列表/缓存键。
 - `release/` 为本地打包目录，已 `.gitignore`；源码改动需提交并推送后再打新 Release。

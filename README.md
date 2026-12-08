@@ -4,7 +4,7 @@
 **读取支持 12 种格式**：STL / OBJ / PLY / OFF / glTF(.gltf) / GLB / **FBX / DAE / STEP(STP) / USDZ / USDA / USD / VDB**（FBX / DAE / STEP / VDB 只读导入）；**导出支持 9 种**：前六种 + USDA / USD / USDZ。查看时可显示 glTF 与 OBJ+MTL 的**基础色贴图**，也可把图片文件与模型一起打开作为贴图。
 内置 5 种形状预设：矩形 PCB 外壳、球体、椭球体、键盘按钮、带开孔平板（笔记本 A/B/C/D 面）。
 
-**现成下载**：[GitHub Release v1.0.2](https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.2) 提供 [硬件加速版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.2/pcb_case_tool_gpu_v1.0.2.zip) 与 [软件渲染版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.2/pcb_case_tool_software_v1.0.2.zip) 两个 zip，解压即用（依赖已补全，软件版无需安装 MSYS2）。
+**现成下载**：[GitHub Release v1.0.3](https://github.com/hwq-git/pcb_case_tool/releases/tag/v1.0.3) 提供 [硬件加速版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.3/pcb_case_tool_gpu_v1.0.3.zip) 与 [软件渲染版](https://github.com/hwq-git/pcb_case_tool/releases/download/v1.0.3/pcb_case_tool_software_v1.0.3.zip) 两个 zip，解压即用（依赖已补全，软件版无需安装 MSYS2）。
 
 - 窗口内自带状态栏与消息历史，不开控制台也能看到加载结果、报错和导出结果（按 **H** 看窗口内帮助）。
 - 侧壁与平板支持**矩形 / 圆形 / 椭圆 / 凸或星形简单多边形**开孔，不依赖 CSG 库（凹轮廓的凹陷会被填平，见「已知限制」）。
