@@ -29,6 +29,7 @@
 #include "file_dialog.h"
 #include "ui_panel.h"
 #include "slicer.h"
+#include "font_io.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -711,7 +712,7 @@ int main(int argc, char** argv) {
     glewExperimental=GL_TRUE;
     if (glewInit()!=GLEW_OK) { std::fprintf(stderr,"GLEW 初始化失败\n"); return 1; }
 #ifdef _WIN32
-    setDialogOwner(glfwGetWin32Window(window));
+    setDialogOwner(nullptr);   // tinyfiledialogs 自管理父窗口，此调用保留为空实现
 #endif
 
     glfwSetCursorPosCallback(window,cursorCB);
@@ -732,8 +733,9 @@ int main(int argc, char** argv) {
     GLint uTex=glGetUniformLocation(prog,"uTex");
 
     if (!gHud.init()) std::fprintf(stderr,"[警告] 窗口内状态栏初始化失败，信息仍会输出到控制台\n");
-    // ImGui 可选面板：初始化失败也不影响 ini + 快捷键方案
-    if (!gUi.init(window,"C:/Windows/Fonts/simhei.ttf"))
+    // ImGui 可选面板：初始化失败也不影响 ini + 快捷键方案。
+    // 中文字体按平台探测（Windows simhei / Linux wqy-noto / macOS PingFang），缺字体回退内置字形。
+    if (!gUi.init(window, findSystemCJKFont()))
         std::fprintf(stderr,"[警告] ImGui 面板初始化失败，继续使用 ini + 快捷键\n");
 
     // 命令行参数：.ini 作为配置，其余按扩展名分派多个模型

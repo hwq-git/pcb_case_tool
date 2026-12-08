@@ -65,3 +65,40 @@ jobs:
             build/*.log
             gui_capture.log
           if-no-files-found: ignore
+
+  # Linux 跨平台验证：ubuntu-latest 编译 + 无头自检。
+  # 本机无 Linux 环境，这条 job 是「Linux 可编译、无头逻辑可用」的客观证明。
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            g++ cmake ninja-build \
+            libglfw3-dev libglew-dev zlib1g-dev \
+            libgl1-mesa-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libxi-dev
+
+      - name: Configure (ImGui 开启)
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPCB_ENABLE_IMGUI=ON
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Headless selftest
+        run: ./build/selftest
+
+      - name: Configure (ImGui 关闭，验证降级路径)
+        run: cmake -S . -B build_noimgui -G Ninja -DCMAKE_BUILD_TYPE=Release -DPCB_ENABLE_IMGUI=OFF
+
+      - name: Build (no ImGui)
+        run: cmake --build build_noimgui
+
+      - name: Selftest (no ImGui)
+        run: ./build_noimgui/selftest
+
+      - name: Formats table (无头，无需显示)
+        run: ./build/pcb_case --formats

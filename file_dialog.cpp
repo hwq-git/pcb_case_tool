@@ -1,35 +1,29 @@
 #include "file_dialog.h"
 #include "mesh_io.h"
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#include <commdlg.h>
-#include <cwchar>
+#include <algorithm>
 #include <cstring>
+#include <string>
+#include <vector>
 
-static HWND gOwner=nullptr;
+// 跨平台文件对话框：vendored tinyfiledialogs（单文件 C 库）。
+// Windows 走 Win32 公共对话框，Linux 走 zenity/kdialog，macOS 走 applescript，
+// 无图形环境时回退控制台输入。返回 UTF-8 路径（tinyfiledialogs 内部处理编码）。
+// 替换原来的 Win32 OPENFILENAMEW 实现，解除 comdlg32 依赖。
 
-static std::wstring u8toW(const std::string& s) {
-    int n=MultiByteToWideChar(CP_UTF8,0,s.c_str(),(int)s.size(),nullptr,0);
-    std::wstring w(n>0?(size_t)n:0,L'\0');
-    if(n>0) MultiByteToWideChar(CP_UTF8,0,s.c_str(),(int)s.size(),&w[0],n);
-    return w;
+extern "C" {
+#include "third_party/tinyfiledialogs/tinyfiledialogs.h"
 }
-static std::string wToU8(const std::wstring& w) {
-    int n=WideCharToMultiByte(CP_UTF8,0,w.c_str(),(int)w.size(),nullptr,0,nullptr,nullptr);
-    std::string s(n>0?(size_t)n:0,'\0');
-    if(n>0) WideCharToMultiByte(CP_UTF8,0,w.c_str(),(int)w.size(),&s[0],n,nullptr,nullptr);
-    return s;
-}
-// 与 mesh_io.cpp 的过滤器文本共用一份定义（含内嵌 NUL，按字节长度转换）
-static std::wstring u8toWRaw(const std::string& s) {
-    int n=MultiByteToWideChar(CP_UTF8,0,s.c_str(),(int)s.size(),nullptr,0);
-    std::wstring w(n>0?(size_t)n:0,L'\0');
-    if(n>0) MultiByteToWideChar(CP_UTF8,0,s.c_str(),(int)s.size(),&w[0],n);
-    return w;
+
+void setDialogOwner(void*) {}  // tinyfiledialogs 自管理父窗口，无需 HWND
+
+static std::string lowerExt(const std::string& p) {
+    size_t slash=p.find_last_of("\\/");
+    size_t dot=p.find_last_of('.');
+    if (dot==std::string::npos || (slash!=std::string::npos && dot<slash)) return "";
+    std::string e=p.substr(dot+1);
+    for (size_t i=0;i<e.size();++i) e[i]=(char)std::tolower((unsigned char)e[i]);
+    return e;
 }
 static bool hasExt(const std::string& p) {
     size_t slash=p.find_last_of("\\/");
@@ -37,69 +31,58 @@ static bool hasExt(const std::string& p) {
     return dot!=std::string::npos && (slash==std::string::npos || dot>slash+1);
 }
 
-void setDialogOwner(void* hwnd) { gOwner=(HWND)hwnd; }
+// 打开过滤器：模型扩展名 + 贴图扩展名（分开成 pattern 数组）
+static std::vector<std::string> buildOpenPatterns() {
+    std::vector<std::string> p;
+    for (const std::string& e : supportedLoadExtensions())
+        p.push_back("*." + e);
+    // 贴图（拖放/打开图片与模型一起查看）
+    const char* tex[] = {"png","jpg","jpeg","bmp","tga","gif"};
+    for (const char* t : tex) p.push_back(std::string("*.") + t);
+    return p;
+}
 
 std::vector<std::string> pickOpenModels() {
     std::vector<std::string> out;
-    wchar_t buf[32768]; std::memset(buf,0,sizeof(buf));
-    OPENFILENAMEW ofn; std::memset(&ofn,0,sizeof(ofn));
-    ofn.lStructSize=sizeof(ofn);
-    ofn.hwndOwner=gOwner;
-    std::wstring filter=u8toWRaw(loadFilterText());
-    ofn.lpstrFilter=filter.c_str();
-    ofn.nFilterIndex=1;
-    ofn.lpstrFile=buf;
-    ofn.nMaxFile=(DWORD)(sizeof(buf)/sizeof(buf[0]));
-    ofn.lpstrTitle=L"打开 3D 模型（可多选）";
-    ofn.Flags=OFN_ALLOWMULTISELECT|OFN_EXPLORER|OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
-    if(!GetOpenFileNameW(&ofn)) return out;
+    std::vector<std::string> pats = buildOpenPatterns();
+    std::vector<const char*> pp;
+    for (const std::string& s : pats) pp.push_back(s.c_str());
 
-    // 多选时 lpstrFile 布局：目录\0文件1\0文件2\0...\0\0；单选时是完整路径
-    std::vector<std::wstring> parts;
-    const wchar_t* p=buf;
-    while(*p) { parts.push_back(p); p+=std::wcslen(p)+1; }
-    if(parts.empty()) return out;
-    if(parts.size()==1) { out.push_back(wToU8(parts[0])); return out; }
-    std::wstring dir=parts[0];
-    for(size_t i=1;i<parts.size();++i) {
-        std::wstring full=dir;
-        if(!full.empty() && full[full.size()-1]!=L'\\' && full[full.size()-1]!=L'/') full+=L'\\';
-        full+=parts[i];
-        out.push_back(wToU8(full));
+    const char* res = tinyfd_openFileDialog(
+        "打开 3D 模型（可多选）", "", (int)pp.size(), pp.data(),
+        "3D 模型 / 贴图", 1 /* 允许多选 */);
+    if (!res) return out;
+
+    // 多选返回用 '|' 分隔
+    std::string all = res;
+    size_t pos = 0;
+    while (pos <= all.size()) {
+        size_t end = all.find('|', pos);
+        if (end == std::string::npos) end = all.size();
+        std::string one = all.substr(pos, end - pos);
+        if (!one.empty()) out.push_back(one);
+        if (end == all.size()) break;
+        pos = end + 1;
     }
     return out;
 }
 
 std::string pickSavePath(const std::string& defaultName) {
-    wchar_t buf[4096]; std::memset(buf,0,sizeof(buf));
-    std::wstring def=u8toW(defaultName);
-    std::wcsncpy(buf,def.c_str(),sizeof(buf)/sizeof(buf[0])-1);
-    OPENFILENAMEW ofn; std::memset(&ofn,0,sizeof(ofn));
-    ofn.lStructSize=sizeof(ofn);
-    ofn.hwndOwner=gOwner;
-    std::wstring filter=u8toWRaw(saveFilterText());
-    ofn.lpstrFilter=filter.c_str();
-    ofn.nFilterIndex=1;
-    ofn.lpstrFile=buf;
-    ofn.nMaxFile=(DWORD)(sizeof(buf)/sizeof(buf[0]));
-    ofn.lpstrTitle=L"导出模型（可改文件名与格式）";
-    ofn.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_EXPLORER;
-    // 不设 lpstrDefExt：由用户输入的扩展名 / 所选过滤器决定，避免覆盖用户的 .obj
-    if(!GetSaveFileNameW(&ofn)) return "";
-    std::string path=wToU8(buf);
-    if(!hasExt(path)) {
-        // 后缀表来自 mesh_io 的同一张表，新增导出格式后此处自动跟随
-        std::vector<std::string> exts=saveFilterDefaultExtensions();
-        int i=(int)ofn.nFilterIndex-1;
-        if (exts.empty()) exts.push_back("stl");
-        if (i<0 || i>=(int)exts.size()) i=0;
-        path += "."+exts[i];
+    std::vector<std::string> pats;
+    for (const std::string& e : saveFilterDefaultExtensions())
+        pats.push_back("*." + e);
+    std::vector<const char*> pp;
+    for (const std::string& s : pats) pp.push_back(s.c_str());
+
+    const char* res = tinyfd_saveFileDialog(
+        "导出模型（可改文件名与格式）", defaultName.c_str(),
+        (int)pp.size(), pp.data(), "模型文件");
+    if (!res) return "";
+
+    std::string path = res;
+    if (!hasExt(path)) {
+        std::vector<std::string> exts = saveFilterDefaultExtensions();
+        path += "." + (exts.empty() ? "stl" : exts[0]);
     }
     return path;
 }
-
-#else
-void setDialogOwner(void*) {}
-std::vector<std::string> pickOpenModels() { return {}; }
-std::string pickSavePath(const std::string&) { return ""; }
-#endif

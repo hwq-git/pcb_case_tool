@@ -1,18 +1,13 @@
 #include "hud.h"
+#include "font_io.h"
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-#endif
 #include <GL/glew.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 
-// COLORREF 风格的 0x00BBGGRR 常量（在非 Windows 下也能编译，只是不绘制）
+// 0x00RRGGBB 常量（跨平台，文字光栅化直接用）
 #define RGBC(r,g,b) ((unsigned int)((r) | ((g)<<8) | ((b)<<16)))
 
 static const char* HUD_VS = R"glsl(
@@ -45,55 +40,61 @@ struct HudLine {
     bool bold,right;
 };
 
-#ifdef _WIN32
-static std::wstring utf8ToWide(const std::string& s) {
-    int n=MultiByteToWideChar(CP_UTF8,0,s.c_str(),(int)s.size(),nullptr,0);
-    std::wstring w(n>0?(size_t)n:0,L'\0');
-    if(n>0) MultiByteToWideChar(CP_UTF8,0,s.c_str(),(int)s.size(),&w[0],n);
-    return w;
+// 跨平台文字面板：用 stb_truetype 逐行光栅化到 RGBA 缓冲，再整块上传纹理。
+// 替换原来的 Windows GDI 方案，Linux / macOS 也能显示中文 HUD。
+// 字体一次加载（惰性），找不到系统 CJK 字体时退回英文（ASCII 仍可渲染）。
+static FontHandle* gFont() {
+    static FontHandle* f = []() -> FontHandle* {
+        FontHandle* h = fontLoad("");
+        if (!h) std::fprintf(stderr, "[警告] 未找到中文字体，HUD 中文可能显示为空白\n");
+        return h;
+    }();
+    return f;
 }
 
-// 用 GDI 把文字画进 32bpp DIB，再整块上传为不透明的 HUD 纹理。
-// GDI 不写 alpha 通道，所以绘制完成后统一把 alpha 置 255（面板整块不透明，
-// 面板之外不绘制任何 quad，3D 视图不会被遮挡）。
 static GLuint makePanelTexture(int w,int h,unsigned int bg,const std::vector<HudLine>& lines) {
     if(w<=0||h<=0) return 0;
-    BITMAPINFO bi; std::memset(&bi,0,sizeof(bi));
-    bi.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth=w;
-    bi.bmiHeader.biHeight=-h;           // 负数 = 自顶向下，首行即屏幕顶行
-    bi.bmiHeader.biPlanes=1;
-    bi.bmiHeader.biBitCount=32;
-    bi.bmiHeader.biCompression=BI_RGB;
-    HDC dc=CreateCompatibleDC(nullptr);
-    if(!dc) return 0;
-    void* bits=nullptr;
-    HBITMAP bmp=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&bits,nullptr,0);
-    if(!bmp||!bits){ if(bmp) DeleteObject(bmp); DeleteDC(dc); return 0; }
-    HGDIOBJ oldBmp=SelectObject(dc,bmp);
+    // CPU 缓冲：先填背景色，叠分隔线，再逐行光栅化文字
+    std::vector<unsigned char> buf((size_t)w*h*4,0);
+    unsigned char bgr=(bg>>16)&0xFF, bgg=(bg>>8)&0xFF, bgb=bg&0xFF;
+    for(int i=0;i<w*h;++i){ buf[i*4+0]=bgr; buf[i*4+1]=bgg; buf[i*4+2]=bgb; buf[i*4+3]=255; }
+    // 顶部 1px 分隔线
+    unsigned char sr=62,sg=68,sb=82;
+    for(int x=0;x<w;++x){ size_t o=x*4; buf[o]=sr; buf[o+1]=sg; buf[o+2]=sb; buf[o+3]=255; }
 
-    HBRUSH brush=CreateSolidBrush((COLORREF)bg);
-    RECT rc={0,0,w,h}; FillRect(dc,&rc,brush); DeleteObject(brush);
-    HBRUSH sepBrush=CreateSolidBrush((COLORREF)RGBC(62,68,82));
-    RECT sep={0,0,w,1}; FillRect(dc,&sep,sepBrush); DeleteObject(sepBrush);
-
-    SetBkMode(dc,TRANSPARENT);
+    FontHandle* f=gFont();
     for(const HudLine& ln : lines) {
-        HFONT font=CreateFontW(-ln.size,0,0,0,ln.bold?FW_BOLD:FW_NORMAL,
-                               FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,
-                               CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,
-                               DEFAULT_PITCH|FF_DONTCARE,L"Microsoft YaHei");
-        HGDIOBJ oldFont=SelectObject(dc,font);
-        SetTextColor(dc,(COLORREF)ln.color);
-        RECT r={ln.x,ln.y,ln.x+ln.w,ln.y+ln.h};
-        std::wstring ws=utf8ToWide(ln.text);
-        UINT fmt=DT_NOPREFIX|DT_SINGLELINE|DT_END_ELLIPSIS|DT_VCENTER|(ln.right?DT_RIGHT:DT_LEFT);
-        DrawTextW(dc,ws.c_str(),-1,&r,fmt);
-        SelectObject(dc,oldFont); DeleteObject(font);
+        std::vector<unsigned char> rgba;
+        int tw=0, th=0;
+        int targetW = ln.right ? (w - ln.x) : ln.w;
+        if (!fontRasterizeLine(f, ln.text, ln.size, ln.color, ln.bold,
+                               ln.right, targetW, rgba, tw, th))
+            continue;  // 字体未就绪，跳过该行
+        // 定位：x 直接取 ln.x（右对齐由 rasterize 内部处理 targetW）；y 垂直居中于 ln.y..ln.y+ln.h
+        int drawX = ln.x;
+        int drawY = ln.y + (ln.h - th)/2;
+        if (drawY < 0) drawY = 0;
+        for (int yy=0; yy<th; ++yy) {
+            int dy = drawY + yy;
+            if (dy < 0 || dy >= h) continue;
+            for (int xx=0; xx<tw; ++xx) {
+                int dx = drawX + xx;
+                if (dx < 0 || dx >= w) continue;
+                unsigned char a = rgba[(size_t)yy*tw*4 + xx*4 + 3];
+                if (a == 0) continue;
+                size_t o = ((size_t)dy*w + dx)*4;
+                // alpha 混合到背景
+                unsigned char ar = rgba[(size_t)yy*tw*4 + xx*4 + 0];
+                unsigned char ag = rgba[(size_t)yy*tw*4 + xx*4 + 1];
+                unsigned char ab = rgba[(size_t)yy*tw*4 + xx*4 + 2];
+                float af = a / 255.0f;
+                buf[o+0] = (unsigned char)(buf[o+0]*(1-af) + ar*af);
+                buf[o+1] = (unsigned char)(buf[o+1]*(1-af) + ag*af);
+                buf[o+2] = (unsigned char)(buf[o+2]*(1-af) + ab*af);
+                buf[o+3] = 255;  // 面板整体不透明
+            }
+        }
     }
-
-    unsigned char* px=(unsigned char*)bits;
-    for(int i=0;i<w*h;++i) px[i*4+3]=255;
 
     GLuint tex=0;
     glGenTextures(1,&tex);
@@ -103,16 +104,10 @@ static GLuint makePanelTexture(int w,int h,unsigned int bg,const std::vector<Hud
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ALIGNMENT,1);
-    // DIB 内存排列是 BGRA，GL_BGRA 会自动摆正为 RGBA
-    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_BGRA,GL_UNSIGNED_BYTE,bits);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,buf.data());
     glBindTexture(GL_TEXTURE_2D,0);
-
-    SelectObject(dc,oldBmp); DeleteObject(bmp); DeleteDC(dc);
     return tex;
 }
-#else
-static GLuint makePanelTexture(int,int,unsigned int,const std::vector<HudLine>&) { return 0; }
-#endif
 
 bool Hud::init() {
     GLuint vs=hudCompile(GL_VERTEX_SHADER,HUD_VS), fs=hudCompile(GL_FRAGMENT_SHADER,HUD_FS);

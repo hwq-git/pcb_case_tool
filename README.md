@@ -13,7 +13,8 @@
 
 - **ImGui 参数面板（可选）**：按 **I** 打开，直接改外壳尺寸/形状/颜色并「应用并重建」；`config.ini` + 快捷键方案**始终保留**，编译时可用 `-DPCB_ENABLE_IMGUI=OFF` 关闭。
 - **3D 打印切片**：按 **L** 切出层轮廓并在 3D 视图叠加预览（橙色当前层 / 蓝色相邻层），`,` / `.` 翻层；**P** 导出 FDM 可用的 G-code（外轮廓 + 光栅填充 + 顶底实心 + 挤出量计算），**Shift+P** / **Ctrl+Shift+P** 导出 SVG / DXF 叠层轮廓。切片用**未简化的原始网格**，模型 Y 轴映射为打印机 Z 轴。
-- 纯 C++11；核心逻辑不依赖 UI 库，HUD 用 Windows GDI 生成文字纹理，ImGui 以 vendored 源码形式引入（v1.90.9, MIT），可一键去掉。
+- 纯 C++11；核心逻辑不依赖 UI 库，HUD 用 stb_truetype（vendored）跨平台渲染文字，ImGui 以 vendored 源码形式引入（v1.90.9, MIT），可一键去掉。
+- **跨平台**：Windows / Linux / macOS 均可编译。HUD 文字用 stb_truetype、文件对话框用 tinyfiledialogs（均为 vendored 单文件库，零系统依赖），不再依赖 Windows GDI / comdlg32。Linux 编译由 GitHub Actions（ubuntu-latest）持续验证。
 - 在 i3-2370M + Intel HD 3000 老机器上通过 Mesa llvmpipe 软件渲染流畅运行。
 
 ## 快速开始
@@ -38,6 +39,18 @@
 # 不编译 ImGui 面板（ini + 快捷键方案不受影响）
 cmake -S . -B build_noimgui -G "MinGW Makefiles" -DPCB_ENABLE_IMGUI=OFF
 cmake --build build_noimgui -j4
+```
+
+**Linux / macOS 编译**（依赖 glfw3 / glew / zlib / OpenGL，无其它系统库）：
+
+```bash
+# Debian/Ubuntu
+sudo apt-get install -y g++ cmake ninja-build libglfw3-dev libglew-dev zlib1g-dev libgl1-mesa-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+./build/pcb_case          # 直接运行（无需 run.sh，GL 环境由系统提供）
+./build/selftest          # 无头自检
 ```
 
 ## 操作
@@ -90,7 +103,7 @@ cmake --build build_noimgui -j4
 
 - **替代方案始终保留**：不点面板也能照旧「改 ini → F5」；面板不会写回 ini。
 - **可关闭**：CMake 选项 `-DPCB_ENABLE_IMGUI=OFF` 会在编译时移除面板，`ui_panel.cpp` 的接口变成无副作用的空实现，快捷键一切照常。
-- **实现**：vendored 官方 ImGui v1.90.9（`third_party/imgui/`，MIT License），GLFW + OpenGL3 后端；为避免本机 `glfw3.dll` 的回调安装崩溃，事件由 `main.cpp` 显式转发，中文字体用 `C:/Windows/Fonts/simhei.ttf`。
+- **实现**：vendored 官方 ImGui v1.90.9（`third_party/imgui/`，MIT License），GLFW + OpenGL3 后端；为避免本机 `glfw3.dll` 的回调安装崩溃，事件由 `main.cpp` 显式转发。中文字体按平台自动探测（Windows `simhei.ttf` / Linux 文泉驿·Noto / macOS PingFang），缺字体时退回 ImGui 内置字形。
 
 ## config.ini 说明
 
@@ -214,7 +227,7 @@ glTF 读取是实用子集：处理 TRIANGLES / TRIANGLE_STRIP / TRIANGLE_FAN，
 ## 实现要点
 
 - **轮廓条带化开孔**：把每个开孔轮廓按顶点 u 坐标切成竖条，条内孔上下边界是直线段，据此生成带斜面的六面体墙段。圆孔得到的是多边形棱柱孔壁（不是阶梯），全程零外部几何依赖。
-- **窗口内 HUD**：Windows GDI 画中文文字到 32bpp DIB，整块上传为 OpenGL 纹理，用屏幕空间 quad 叠加；不引入字体文件或 UI 库。
+- **窗口内 HUD**：stb_truetype（vendored）跨平台光栅化中文文字，整块上传为 OpenGL 纹理，用屏幕空间 quad 叠加；不引入字体文件或 UI 库，Windows / Linux / macOS 通用。
 - **分件生成**：`buildCaseParts()` 分别产出底盒与顶盖，整体导出就是二者合并。
 - **分层**：`main.cpp` 只留渲染循环与交互；加载/导出分派在 `mesh_io.cpp`，新格式在 `ply_off_io.cpp` / `gltf_io.cpp` / `ext_common.cpp` + `fbx_io.cpp` / `dae_io.cpp` / `step_io.cpp` / `usdz_io.cpp` / `vdb_io.cpp`，模型列表、简化、排布、导出网格收集在 `model_manager.cpp`，全部无头可测。
 - **索引网格**：统一的顶点/法线/可选颜色 + 三角形索引；STL、OBJ、PLY、OFF、glTF/GLB 各自解析后归一到同一结构。颜色作为 location=2 的顶点属性进入同一个 Blinn-Phong 着色器。
@@ -267,8 +280,9 @@ gltf_io.cpp           glTF 2.0 极简 JSON 解析、GLB 容器、base64 buffer�
 model_manager.h/cpp   模型列表、简化显示/原始导出、并排、切换、导出网格收集
 ui_panel.h/cpp        ImGui 参数面板（可关闭，关闭后为 no-op）
 third_party/imgui/    vendored ImGui v1.90.9（MIT，GLFW + OpenGL3 后端）
-hud.h/cpp             窗口内状态栏 / 消息历史 / 帮助面板（GDI 文字纹理）
-file_dialog.h/cpp     Windows 原生打开 / 另存为对话框（UTF-8 路径）
+hud.h/cpp             窗口内状态栏 / 消息历史 / 帮助面板（stb_truetype 跨平台文字纹理）
+font_io.h/cpp         字体加载与文字光栅化（stb_truetype），跨平台中文字体探测
+file_dialog.h/cpp     跨平台打开 / 另存为对话框（tinyfiledialogs，UTF-8 路径）
 mesh.h/cpp            网格结构（含 UV/贴图）、几何图元、STL/OBJ 读写、保边界简化/角度法线/补洞
 texture_io.h/cpp      图片解码（vendored stb_image）与独立贴图应用
 third_party/stb/      vendored stb_image v2.34（public domain）

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(PCBCaseTool CXX)
+project(PCBCaseTool CXX C)
 
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,6 +33,8 @@ add_executable(pcb_case
     hud.cpp
     file_dialog.cpp
     ui_panel.cpp
+    font_io.cpp
+    third_party/tinyfiledialogs/tinyfiledialogs.c
     ${CORE_SOURCES}
 )
 target_include_directories(pcb_case PRIVATE ${OPENGL_INCLUDE_DIRS})
@@ -68,9 +70,16 @@ add_executable(selftest
 
 target_link_libraries(selftest PRIVATE ZLIB::ZLIB)
 
+# 跨平台：HUD 用 stb_truetype 文字光栅化、文件对话框用 tinyfiledialogs，
+# 不再依赖 Windows GDI / comdlg32。tinyfiledialogs 各平台需要少量系统库。
 if(WIN32)
-    # HUD 用 GDI 生成文字纹理；文件对话框用公共对话框
-    target_link_libraries(pcb_case PRIVATE gdi32 comdlg32)
+    target_link_libraries(pcb_case PRIVATE ole32)
+elseif(APPLE)
+    target_link_libraries(pcb_case PRIVATE ${CMAKE_DL_LIBS})
+else()
+    target_link_libraries(pcb_case PRIVATE ${CMAKE_DL_LIBS})
+    find_package(Threads REQUIRED)
+    target_link_libraries(pcb_case PRIVATE Threads::Threads)
 endif()
 
 if(MSVC)
@@ -79,6 +88,8 @@ if(MSVC)
 else()
     target_compile_options(pcb_case PRIVATE -Wall -Wextra)
     target_compile_options(selftest PRIVATE -Wall -Wextra)
-    # 第三方 vendored stb_image 编译单元不跟随项目告警等级
-    set_source_files_properties(texture_io.cpp PROPERTIES COMPILE_FLAGS "-w")
+    # 第三方 vendored 源码（stb_image / stb_truetype / tinyfiledialogs）不跟随项目告警等级
+    set_source_files_properties(texture_io.cpp font_io.cpp
+        third_party/tinyfiledialogs/tinyfiledialogs.c
+        PROPERTIES COMPILE_FLAGS "-w")
 endif()

@@ -42,7 +42,7 @@
 - **网格处理**：保边界顶点聚类简化（不拉平安装孔）、角度加权重算法线 `computeNormalsAngleWeighted`、显式补洞 `fillMeshHoles`（默认不调用）。**注意**：后两者仍是**无头 API**，界面没有入口。
 - **CLI**：`pcb_case --formats` 输出真实读取/写出/过滤器清单（供文档校验与排障）。
 - **检测脚本**：`full_check.py` 跑全部自检 + 18 个 GUI 场景 + CPU/RSS/提交内存/句柄采样，产出 `test_reports/<时间戳>/report.md`；`tools/check_docs.py` 校验文档与代码是否一致（格式数、界面文案、自检项数、配置份数）。
-- **HUD**：GDI 画中文到纹理 + 屏幕空间 quad；顶部信息条、底部消息历史。
+- **HUD**：stb_truetype（vendored）跨平台画中文到纹理 + 屏幕空间 quad；顶部信息条、底部消息历史。
 
 ---
 
@@ -149,7 +149,7 @@ python full_check.py               # 全功能 + 资源占用检测，产出 tes
 **渲染 / 平台**
 - 单方向光 Blinn-Phong；不支持法线贴图 / 粗糙度 / 自发光 / 完整 MTL。
 - 查看器**不编辑导入网格**：无选择、无变换、无测量、无模型树、无剖切。
-- HUD 依赖 `gdi32`，文件对话框依赖 `comdlg32`，**项目锁定 Windows**；ImGui 中文字体依赖 simhei.ttf。
+- HUD 文字用 **stb_truetype**（vendored）跨平台渲染，文件对话框用 **tinyfiledialogs**（vendored），**不再依赖 Windows GDI / comdlg32**；Linux 编译由 GitHub Actions（ubuntu-latest）持续验证。中文字体按平台探测（`font_io.cpp` 的 `findSystemCJKFont()`），缺字体时退回英文。
 - `fillMeshHoles` / `computeNormalsAngleWeighted` 无界面入口。
 
 **工程**
@@ -167,8 +167,8 @@ python full_check.py               # 全功能 + 资源占用检测，产出 tes
 5. **真实格式夹具集**：把 `tools/fetch_real_samples.py` 扩到每个格式 3 个样本（混合单位、装配、多材质、凹轮廓），把「支持」从 dispatch 级提升到文件级。
 6. **切片器升级**：层间交替角度、轮廓/填充搭接、回抽与首层附加实心、3MF 导出、时间/耗材估算；offset 若要彻底正确再考虑 vendored Clipper2（会打破零几何依赖，需评估）。
 7. **「PCB 到手即壳」闭环**：导入 KiCad/Altium 板 STEP 或板轮廓 DXF + 元件高度表 → 自动生成开孔与柱位。这是相对 Blender/FreeCAD 的真正差异化。
-8. **UI/跨平台**：HUD 从 GDI 迁到 ImGui 文本、文件对话框抽抽象层，解除 Windows 锁定；ImGui 面板加「保存参数到新 ini」。
-9. **发布自动化**：把 Release 打包/上传脚本化，避免手工复制 DLL。
+8. **UI 细化**：ImGui 面板加「保存参数到新 ini」；HUD 文字已从 GDI 迁到 stb_truetype、文件对话框已换 tinyfiledialogs（跨平台已就绪），下一步可考虑把 HUD 也迁到 ImGui 统一渲染。
+9. **发布自动化**：已脚本化（`tools/release.py`）；下一步补 Linux 打包（AppImage / tar.gz）与 macOS 打包。
 
 **接手前必读**：`PROJECT_STATUS.md` 第 1 节（不要重启的方向）与第 5 节（踩过的坑）；几何改动后必须跑 `selftest` 的绕序与孔壁检查；改格式数量/界面文案后必须跑 `tools/check_docs.py`。
 
@@ -188,7 +188,8 @@ python full_check.py               # 全功能 + 资源占用检测，产出 tes
 | `mesh.h/cpp` / `texture_io.*` / `third_party/stb/` | 网格结构、几何图元、保边界简化 / 角度法线 / 补洞、图片解码与贴图 |
 | `case_builder.h/cpp` | 配置解析、轮廓开孔、5 种形状、分件生成、逐孔孔径、唇边 |
 | `connectors.h/cpp` | 8 种连接器面板开口库（尺寸 + 余量 + 校验） |
-| `hud.h/cpp` / `file_dialog.h/cpp` | GDI 文字 HUD / Windows 原生文件对话框 |
+| `hud.h/cpp` / `file_dialog.h/cpp` | 跨平台文字 HUD（stb_truetype）/ 跨平台文件对话框（tinyfiledialogs） |
+| `font_io.h/cpp` | 字体加载与文字光栅化（stb_truetype），跨平台中文字体探测 |
 | `slicer.h/cpp` | 切片引擎、轮廓缝合/孔环偏移/自交回退、G-code/SVG/DXF |
 | `selftest.cpp` / `gui_capture.py` / `full_check.py` | 244 项无头自检 / 18 场景 GUI 实拍 / 全功能与资源检测报告 |
 | `tools/check_docs.py` | 文档与代码一致性校验（格式数、文案、项数、配置份数） |
