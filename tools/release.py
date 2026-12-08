@@ -29,6 +29,7 @@ PCB Case Tool 一键发布脚本
 """
 
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -212,6 +213,10 @@ def write_readme(flavor: str, version: str, notes: str, count) -> str:
         "- Windows：%s" % run_cmd,
         "- 不建议直接双击 pcb_case.exe：可能选中错误的 OpenGL 后端导致黑屏。",
         "",
+        "## 完整性校验（可选）",
+        "- 下载或拷贝后如怀疑文件不全/损坏，双击 `check.bat`（Windows）或执行 `./check.sh`（Linux/macOS）。",
+        "- 校验通过会显示 ALL OK；失败会列出缺失/损坏的文件，请重新下载或重新拷贝。",
+        "",
         "## 依赖（已全部随包提供，无需安装 MSYS2）",
         "- %s" % deps,
         "- config.ini、demo_model.glb、step_brep_m3.step（M3 螺母回归夹具）",
@@ -269,11 +274,125 @@ def build_release_dir(flavor: str, version: str, notes: str, count) -> str:
         shutil.copy(os.path.join(PROJECT_ROOT, "release", "_tpl_run_software.bat"),
                     os.path.join(out, "run_software.bat"))
 
-    # 5) README.txt
+    # 5) 完整性校验三件套（hashes.sha256 + check.bat + check.sh）
+    write_checksums(out)
+
+    # 6) README.txt
     with open(os.path.join(out, "README.txt"), "w", encoding="utf-8") as f:
         f.write(write_readme(flavor, version, notes, count))
 
     return out
+
+
+# 校验相关文件本身不参与哈希（否则自指）。这些名字在 hashes.sha256 里被排除。
+_CHECKSUM_SKIP = {"hashes.sha256", "check.bat", "check.sh"}
+
+
+def sha256_of(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def write_checksums(out_dir: str) -> None:
+    """
+    在发布目录里生成完整性校验三件套：
+      - hashes.sha256   每个文件的 SHA256 清单（格式兼容 `sha256sum -c`）
+      - check.bat       Windows 双击校验（用系统自带 certutil，零依赖）
+      - check.sh        Linux/macOS 校验（用 sha256sum / shasum）
+
+    hashes.sha256 与 check.* 本身不参与校验。
+    """
+    files = []
+    for root, _, names in os.walk(out_dir):
+        for n in sorted(names):
+            if n in _CHECKSUM_SKIP:
+                continue
+            full = os.path.join(root, n)
+            rel = os.path.relpath(full, out_dir).replace("\\", "/")
+            files.append((rel, full))
+
+    # 1) hashes.sha256
+    lines = ["# PCB Case Tool 完整性校验清单", "# 用法：sha256sum -c hashes.sha256（Linux）或双击 check.bat（Windows）"]
+    for rel, full in files:
+        lines.append("%s  %s" % (sha256_of(full), rel))
+    with open(os.path.join(out_dir, "hashes.sha256"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+
+    # 2) check.bat（Windows：certutil -hashfile，逐行读 hashes.sha256）
+    # 注意：
+    #   - bat 文件用 CRLF，且避免中文（老终端代码页 cp936/cp437 下中文会乱码或报错）。
+    #   - certutil 输出是本地化的（中文系统是「SHA256 的 xxx 哈希:」），不能靠匹配
+    #     「SHA256」或标题行；这里用 findstr 只保留 64 位十六进制那一行，语言无关。
+    bat_lines = [
+        "@echo off",
+        "setlocal enabledelayedexpansion",
+        "set ERR=0",
+        "if not exist hashes.sha256 (",
+        "  echo [ERROR] hashes.sha256 not found.",
+        "  exit /b 1",
+        ")",
+        "echo ============================================",
+        "echo  PCB Case Tool - integrity check",
+        "echo ============================================",
+        "for /f \"usebackq tokens=1,2\" %%a in (\"hashes.sha256\") do (",
+        "  set _expect=%%a",
+        "  set _file=%%b",
+        "  set _line=%%a",
+        "  if not \"!_line:~0,1!\"==\"#\" if not \"%%a\"==\"\" (",
+        "    set _actual=",
+        "    if exist \"!_file!\" (",
+        "      for /f \"delims=\" %%h in ('certutil -hashfile \"!_file!\" SHA256 2^>nul ^| findstr /r \"^[0-9a-fA-F][0-9a-fA-F]*$\"') do set _actual=%%h",
+        "      if /i \"!_actual!\"==\"!_expect!\" (",
+        "        echo  [OK]   !_file!",
+        "      ) else (",
+        "        echo  [FAIL] !_file!",
+        "        echo         expected !_expect!",
+        "        echo         actual   !_actual!",
+        "        set ERR=1",
+        "      )",
+        "    ) else (",
+        "      echo  [MISS] !_file!",
+        "      set ERR=1",
+        "    )",
+        "  )",
+        ")",
+        "echo ============================================",
+        "if \"!ERR!\"==\"1\" (",
+        "  echo  RESULT: FAILED - files missing or corrupted.",
+        "  echo  Please re-download or re-copy the package.",
+        "  pause",
+        "  exit /b 1",
+        ") else (",
+        "  echo  RESULT: ALL OK.",
+        "  pause",
+        "  exit /b 0",
+        ")",
+    ]
+    with open(os.path.join(out_dir, "check.bat"), "w", encoding="utf-8", newline="\r\n") as f:
+        f.write("\r\n".join(bat_lines) + "\r\n")
+
+    # 3) check.sh（Linux/macOS：优先 sha256sum，退化到 shasum）
+    sh_lines = [
+        "#!/usr/bin/env sh",
+        "# PCB Case Tool 完整性校验",
+        "set -e",
+        'cd "$(dirname "$0")"',
+        'if command -v sha256sum >/dev/null 2>&1; then',
+        '  sha256sum -c hashes.sha256',
+        'elif command -v shasum >/dev/null 2>&1; then',
+        '  shasum -a 256 -c hashes.sha256',
+        'else',
+        '  echo "[ERROR] no sha256sum / shasum found."',
+        '  exit 1',
+        'fi',
+        'echo "RESULT: ALL OK."',
+    ]
+    with open(os.path.join(out_dir, "check.sh"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(sh_lines) + "\n")
+    os.chmod(os.path.join(out_dir, "check.sh"), 0o755)
 
 
 def zip_dir(src_dir: str, zip_path: str, stored: bool):

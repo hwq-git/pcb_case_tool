@@ -71,6 +71,20 @@ python tools/release.py v1.1.0 --no-push    # 不推送代码
 - `.github/workflows/ci.yml` 新增 **build-linux** job（ubuntu-latest）：编译 + 无头自检 + no-ImGui 降级构建 + `--formats`。
 - `.github/workflows/release.yml`（新增）：推送 tag 时，在 ubuntu-latest 编译并打包 Linux 二进制，自动上传到对应 Release。
 
+### 2.4 发布包完整性校验
+
+每个发布包内置**校验三件套**，用户在下载/拷贝后能自检文件是否完整、是否被篡改：
+
+| 文件 | 说明 |
+|---|---|
+| `hashes.sha256` | 包内每个文件的 SHA256 清单（格式兼容 `sha256sum -c`） |
+| `check.bat` | Windows 双击校验，用系统自带 `certutil`（零依赖，语言无关） |
+| `check.sh` | Linux/macOS 校验，用 `sha256sum`/`shasum` |
+
+校验结果：文件损坏 → `[FAIL]`（附期望/实际哈希对比）、文件缺失 → `[MISS]`、全部正常 → `ALL OK`。
+
+> 背景：产线场景常是 U 盘拷贝、多人转发、下载中断，DLL 缺一个就启动黑屏（v1.0.0 即漏打 3 个 MinGW 运行时 DLL 栽的）。校验文件把这类问题在分发环节就拦住。
+
 ---
 
 ## 三、验证结果

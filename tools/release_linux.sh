@@ -156,7 +156,47 @@ PCB Case Tool - Linux (x86_64) ${VERSION}
 快捷键（常用）
 --------------
 O 打开 / F5 重建 / S,E 导出 / Ctrl+S 另存为 / C 颜色 / I 面板 / L 切片 / P G-code / H 帮助。
+
+完整性校验
+----------
+    ./check.sh                  # 校验所有文件是否完整（sha256）
 EOF
+
+# 完整性校验三件套（hashes.sha256 + check.sh）
+echo "=== 生成完整性校验 ==="
+CHECKSUM_LIST=""
+while IFS= read -r -d '' f; do
+    rel="${f#$OUT/}"
+    case "$rel" in
+        hashes.sha256|check.sh|check.bat) continue ;;
+    esac
+    CHECKSUM_LIST="$CHECKSUM_LIST$rel"$'\n'
+done < <(find "$OUT" -type f -print0)
+
+{
+    echo "# PCB Case Tool 完整性校验清单"
+    echo "# 用法：sha256sum -c hashes.sha256"
+    printf '%s' "$CHECKSUM_LIST" | while IFS= read -r rel; do
+        [ -z "$rel" ] && continue
+        printf '%s  %s\n' "$(sha256sum "$OUT/$rel" | awk '{print $1}')" "$rel"
+    done
+} > "$OUT/hashes.sha256"
+
+cat > "$OUT/check.sh" <<'EOF'
+#!/usr/bin/env sh
+set -e
+cd "$(dirname "$0")"
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256sum -c hashes.sha256
+elif command -v shasum >/dev/null 2>&1; then
+  shasum -a 256 -c hashes.sha256
+else
+  echo "[ERROR] no sha256sum / shasum found."
+  exit 1
+fi
+echo "RESULT: ALL OK."
+EOF
+chmod +x "$OUT/check.sh"
 
 # 4) 打包 tar.gz
 echo "=== 4/4 打包 tar.gz ==="
